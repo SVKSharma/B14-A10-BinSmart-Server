@@ -1,0 +1,122 @@
+import { describe, expect, it } from "vitest";
+import { extractDatabaseName, parseEnv } from "../../src/config/env-schema.js";
+
+const baseEnv: NodeJS.ProcessEnv = {
+  NODE_ENV: "test",
+  PORT: "4100",
+  CLIENT_URL: "http://localhost:3000/",
+  SERVER_PUBLIC_URL: "https://api.example.com/",
+  LOG_LEVEL: "silent",
+  MONGODB_URI: "mongodb+srv://user:super-secret-pw@cluster.example/binsmart_dev?retryWrites=true",
+  MONGODB_URI_TEST:
+    "mongodb+srv://user:super-secret-pw@cluster.example/binsmart_test?retryWrites=true",
+};
+
+describe("extractDatabaseName", () => {
+  it("reads the database from mongodb+srv URIs", () => {
+    expect(extractDatabaseName("mongodb+srv://u:p@cluster.example/binsmart_test?x=1")).toBe(
+      "binsmart_test",
+    );
+  });
+
+  it("reads the database from multi-host mongodb URIs", () => {
+    expect(
+      extractDatabaseName("mongodb://u:p@host1:27017,host2:27017/binsmart_dev?replicaSet=rs0"),
+    ).toBe("binsmart_dev");
+  });
+
+  it("returns null when the URI has no database path", () => {
+    expect(extractDatabaseName("mongodb+srv://u:p@cluster.example?retryWrites=true")).toBeNull();
+  });
+
+  it("returns null for non-MongoDB schemes", () => {
+    expect(extractDatabaseName("https://cluster.example/binsmart_dev")).toBeNull();
+  });
+});
+
+describe("parseEnv", () => {
+  it("selects and normalizes the test database in test mode", () => {
+    const env = parseEnv(baseEnv);
+    expect(env.nodeEnv).toBe("test");
+    expect(env.port).toBe(4100);
+    expect(env.clientUrl).toBe("http://localhost:3000");
+    expect(env.serverPublicUrl).toBe("https://api.example.com");
+    expect(env.databaseName).toBe("binsmart_test");
+  });
+
+  it("selects the development database outside test mode", () => {
+    const env = parseEnv({
+      ...baseEnv,
+      NODE_ENV: "development",
+      MONGODB_URI_TEST: undefined,
+    });
+    expect(env.nodeEnv).toBe("development");
+    expect(env.port).toBe(4100);
+    expect(env.databaseName).toBe("binsmart_dev");
+  });
+
+  it("defaults port and log level when omitted", () => {
+    const env = parseEnv({ ...baseEnv, PORT: "", LOG_LEVEL: undefined });
+    expect(env.port).toBe(4000);
+    expect(env.logLevel).toBe("info");
+  });
+
+  it("requires MONGODB_URI_TEST in test mode", () => {
+    expect(() => parseEnv({ ...baseEnv, MONGODB_URI_TEST: undefined })).toThrow(
+      /MONGODB_URI_TEST/,
+    );
+  });
+
+  it("rejects a test database name that does not end in _test", () => {
+    expect(() =>
+      parseEnv({
+        ...baseEnv,
+        MONGODB_URI_TEST:
+          "mongodb+srv://user:super-secret-pw@cluster.example/binsmart_dev?retryWrites=true",
+      }),
+    ).toThrow(/ending in _test/);
+  });
+
+  it("rejects a test URI missing the database path", () => {
+    expect(() =>
+      parseEnv({
+        ...baseEnv,
+        MONGODB_URI_TEST: "mongodb+srv://user:super-secret-pw@cluster.example/?retryWrites=true",
+      }),
+    ).toThrow(/ending in _test/);
+  });
+
+  it("requires MONGODB_URI outside test mode", () => {
+    expect(() => parseEnv({ ...baseEnv, NODE_ENV: "production", MONGODB_URI: undefined })).toThrow(
+      /MONGODB_URI: Required/,
+    );
+  });
+
+  it("rejects a non-test environment pointing at a _test database", () => {
+    expect(() =>
+      parseEnv({
+        ...baseEnv,
+        NODE_ENV: "development",
+        MONGODB_URI:
+          "mongodb+srv://user:super-secret-pw@cluster.example/binsmart_test?retryWrites=true",
+      }),
+    ).toThrow(/Test databases are only allowed/);
+  });
+
+  it("rejects invalid URLs and ports", () => {
+    expect(() => parseEnv({ ...baseEnv, CLIENT_URL: "localhost:3000" })).toThrow(/CLIENT_URL/);
+    expect(() => parseEnv({ ...baseEnv, PORT: "99999" })).toThrow(/PORT/);
+    expect(() => parseEnv({ ...baseEnv, PORT: "abc" })).toThrow(/PORT/);
+  });
+
+  it("never includes secret values in validation errors", () => {
+    let message = "";
+    try {
+      parseEnv({ ...baseEnv, MONGODB_URI_TEST: "not-a-uri-with-super-secret-pw" });
+    } catch (error) {
+      message = error instanceof Error ? error.message : String(error);
+    }
+    expect(message).toContain("MONGODB_URI_TEST");
+    expect(message).not.toContain("super-secret-pw");
+  });
+});

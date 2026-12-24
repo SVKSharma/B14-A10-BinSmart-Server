@@ -1,0 +1,77 @@
+import { randomUUID } from "node:crypto";
+import express, { type Express } from "express";
+import helmet from "helmet";
+import { pinoHttp } from "pino-http";
+import { env } from "./config/env.js";
+import { logger } from "./config/logger.js";
+import { errorHandler, notFoundHandler } from "./middleware/error-handler.js";
+import {
+  createApiRateLimiter,
+  type ApiRateLimitOptions,
+} from "./middleware/rate-limit.js";
+import { healthHandler } from "./routes/health.js";
+
+const REQUEST_ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
+
+export interface CreateAppOptions {
+  rateLimit?: ApiRateLimitOptions;
+}
+
+export function createApp(options: CreateAppOptions = {}): Express {
+  const app = express();
+
+  app.disable("x-powered-by");
+  // Render terminates TLS with one proxy in front of the service; local dev has none.
+  app.set("trust proxy", env.nodeEnv === "production" ? 1 : false);
+
+  app.use(
+    pinoHttp({
+      logger,
+      genReqId(req, res) {
+        const header = req.headers["x-request-id"];
+        const id =
+          typeof header === "string" && REQUEST_ID_PATTERN.test(header)
+            ? header
+            : randomUUID();
+        res.setHeader("x-request-id", id);
+        return id;
+      },
+      customLogLevel(_req, res, err) {
+        if (err || res.statusCode >= 500) return "error";
+        if (res.statusCode >= 400) return "warn";
+        return "info";
+      },
+      autoLogging: {
+        ignore: (req) => req.url === "/api/health",
+      },
+      serializers: {
+        req(req) {
+          return {
+            id: req.id,
+            method: req.method,
+            url: req.url,
+            remoteAddress: req.remoteAddress,
+          };
+        },
+        res(res) {
+          return { statusCode: res.statusCode };
+        },
+      },
+    }),
+  );
+
+  app.use(helmet());
+  app.use(express.json({ limit: "1mb" }));
+  app.use(express.urlencoded({ extended: false, limit: "100kb" }));
+
+  // Health checks stay outside the API limiter so uptime monitors are not throttled.
+  app.get("/api/health", healthHandler);
+
+  app.use("/api", createApiRateLimiter(options.rateLimit));
+
+  // Feature routers are mounted under /api from later sections.
+  app.use(notFoundHandler);
+  app.use(errorHandler);
+
+  return app;
+}

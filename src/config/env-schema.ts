@@ -1,0 +1,185 @@
+import { z } from "zod";
+
+const LOG_LEVELS = [
+  "fatal",
+  "error",
+  "warn",
+  "info",
+  "debug",
+  "trace",
+  "silent",
+] as const;
+
+const NODE_ENVS = ["development", "test", "production"] as const;
+
+const MONGODB_SCHEME = /^mongodb(\+srv)?:\/\//;
+
+function isHttpUrl(value: string): boolean {
+  try {
+    const url = new URL(value);
+    return url.protocol === "http:" || url.protocol === "https:";
+  } catch {
+    return false;
+  }
+}
+
+const httpUrl = z
+  .string()
+  .trim()
+  .refine(isHttpUrl, "Must be a valid http(s) URL")
+  .transform((value) => value.replace(/\/+$/, ""));
+
+const optionalNonEmpty = z.preprocess(
+  (value) => (typeof value === "string" && value.trim() === "" ? undefined : value),
+  z.string().trim().min(1).optional(),
+);
+
+const rawEnvSchema = z.object({
+  NODE_ENV: z.enum(NODE_ENVS).default("development"),
+  PORT: z.preprocess(
+    (value) => (typeof value === "string" && value.trim() === "" ? undefined : value),
+    z
+      .string()
+      .trim()
+      .regex(/^\d+$/, "Must be a whole number")
+      .transform((value) => Number(value))
+      .pipe(z.number().int().min(1).max(65535))
+      .optional(),
+  ),
+  CLIENT_URL: httpUrl,
+  SERVER_PUBLIC_URL: httpUrl,
+  LOG_LEVEL: z.enum(LOG_LEVELS).default("info"),
+  MONGODB_URI: optionalNonEmpty,
+  MONGODB_URI_TEST: optionalNonEmpty,
+});
+
+export interface Env {
+  nodeEnv: (typeof NODE_ENVS)[number];
+  port: number;
+  clientUrl: string;
+  serverPublicUrl: string;
+  logLevel: (typeof LOG_LEVELS)[number];
+  databaseUri: string;
+  databaseName: string;
+}
+
+/**
+ * Reads the database name from a MongoDB connection string without exposing
+ * credentials. Returns null when the URI has no scheme or no database path.
+ */
+export function extractDatabaseName(uri: string): string | null {
+  if (!MONGODB_SCHEME.test(uri)) return null;
+  const afterScheme = uri.replace(MONGODB_SCHEME, "");
+  const at = afterScheme.lastIndexOf("@");
+  const hostAndPath = at >= 0 ? afterScheme.slice(at + 1) : afterScheme;
+  const slash = hostAndPath.indexOf("/");
+  if (slash < 0) return null;
+  const rest = hostAndPath.slice(slash + 1);
+  const database = rest.split("?")[0]?.trim();
+  if (!database) return null;
+  try {
+    return decodeURIComponent(database);
+  } catch {
+    return database;
+  }
+}
+
+function formatIssues(issues: z.core.$ZodIssue[]): string {
+  return issues
+    .map((issue) => {
+      const path = issue.path.length > 0 ? issue.path.join(".") : "(env)";
+      return `${path}: ${issue.message}`;
+    })
+    .join("; ");
+}
+
+/**
+ * Validates and normalizes environment variables. Pure: does not read
+ * process.env or load files. Never includes raw values in error messages.
+ */
+export function parseEnv(source: NodeJS.ProcessEnv): Env {
+  const result = rawEnvSchema.superRefine((raw, ctx) => {
+    if (raw.NODE_ENV === "test") {
+      if (!raw.MONGODB_URI_TEST) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["MONGODB_URI_TEST"],
+          message: "Required when NODE_ENV=test",
+        });
+        return;
+      }
+      if (!MONGODB_SCHEME.test(raw.MONGODB_URI_TEST)) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["MONGODB_URI_TEST"],
+          message: "Must start with mongodb:// or mongodb+srv://",
+        });
+        return;
+      }
+      const database = extractDatabaseName(raw.MONGODB_URI_TEST);
+      if (!database || !database.endsWith("_test")) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["MONGODB_URI_TEST"],
+          message: "Must include a database name ending in _test",
+        });
+      }
+      return;
+    }
+
+    if (!raw.MONGODB_URI) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["MONGODB_URI"],
+        message: "Required",
+      });
+      return;
+    }
+    if (!MONGODB_SCHEME.test(raw.MONGODB_URI)) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["MONGODB_URI"],
+        message: "Must start with mongodb:// or mongodb+srv://",
+      });
+      return;
+    }
+    const database = extractDatabaseName(raw.MONGODB_URI);
+    if (!database) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["MONGODB_URI"],
+        message: "Must include a database name in the path",
+      });
+    } else if (database.endsWith("_test")) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["MONGODB_URI"],
+        message: "Test databases are only allowed through MONGODB_URI_TEST",
+      });
+    }
+  }).safeParse(source);
+
+  if (!result.success) {
+    throw new Error(`Invalid environment configuration — ${formatIssues(result.error.issues)}`);
+  }
+
+  const raw = result.data;
+  const isTest = raw.NODE_ENV === "test";
+  const databaseUri = isTest ? raw.MONGODB_URI_TEST : raw.MONGODB_URI;
+  const databaseName = databaseUri ? extractDatabaseName(databaseUri) : null;
+
+  if (!databaseUri || !databaseName) {
+    // superRefine guarantees this; keep a defensive guard for the type checker.
+    throw new Error("Invalid environment configuration — database URI is required");
+  }
+
+  return {
+    nodeEnv: raw.NODE_ENV,
+    port: raw.PORT ?? 4000,
+    clientUrl: raw.CLIENT_URL,
+    serverPublicUrl: raw.SERVER_PUBLIC_URL,
+    logLevel: raw.LOG_LEVEL,
+    databaseUri,
+    databaseName,
+  };
+}

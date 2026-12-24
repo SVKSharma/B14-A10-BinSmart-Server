@@ -1,0 +1,49 @@
+{
+  "name": "bin-smart-server",
+  "version": "1.0.0",
+  "description": "Bin Smart smart waste collection and recycling platform API",
+  "main": "dist/server.js",
+  "scripts": {
+    "test": "cross-env NODE_ENV=test vitest run",
+    "dev": "tsx watch src/server.ts",
+    "build": "tsc -p tsconfig.build.json",
+    "start": "node dist/server.js",
+    "typecheck": "tsc --noEmit",
+    "lint": "eslint .",
+    "test:watch": "cross-env NODE_ENV=test vitest"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git@github.com-svksharma:SVKSharma/B14-A10-BinSmart-Server.git"
+  },
+  "license": "MIT",
+  "dependencies": {
+    "dotenv": "^18.0.10",
+    "express": "^5.3.0",
+    "express-rate-limit": "^8.7.6",
+    "helmet": "^9.0.0",
+    "mongoose": "^9.13.6",
+    "pino": "^10.4.0",
+    "pino-http": "^11.0.0",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@eslint/js": "^10.0.1",
+    "@types/express": "^5.0.6",
+    "@types/node": "^22.20.8",
+    "@types/supertest": "^7.2.1",
+    "cross-env": "^10.1.0",
+    "eslint": "^10.17.0",
+    "globals": "^17.15.1",
+    "supertest": "^7.3.2",
+    "tsx": "^4.23.16",
+    "typescript": "^6.0.3",
+    "typescript-eslint": "^8.77.0",
+    "vitest": "^5.1.2"
+  },
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.0.0"
+  }
+}
