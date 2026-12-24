@@ -1,0 +1,118 @@
+import { ObjectId, type Collection, type Db, type WithId } from "mongodb";
+import {
+  isUserRole,
+  normalizePhone,
+  type UserRole,
+} from "../lib/auth-policy.js";
+
+/**
+ * Raw Better Auth user document shape in the `user` collection. Better Auth
+ * owns the collection; the app only reads it for authorization and updates
+ * its own extended profile fields.
+ */
+export interface AuthUserDocument {
+  _id: ObjectId;
+  name: string;
+  email: string;
+  emailVerified: boolean;
+  image?: string | null;
+  phone?: string | null;
+  role?: string;
+  disabledAt?: Date | null;
+  mustChangePassword?: boolean;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+export type AuthUserRecord = WithId<AuthUserDocument>;
+
+export interface MeResponse {
+  id: string;
+  role: UserRole;
+  name: string;
+  email: string;
+  phone: string | null;
+  image: string | null;
+  onboardingComplete: boolean;
+  mustChangePassword: boolean;
+}
+
+export interface AuthProfileUpdate {
+  phone?: string;
+  name?: string;
+  mustChangePassword?: boolean;
+}
+
+export function authUserCollection(db: Db): Collection<AuthUserDocument> {
+  return db.collection<AuthUserDocument>("user");
+}
+
+function toObjectId(id: string): ObjectId | null {
+  if (!/^[0-9a-f]{24}$/i.test(id)) return null;
+  try {
+    return new ObjectId(id);
+  } catch {
+    return null;
+  }
+}
+
+export async function findAuthUserById(
+  db: Db,
+  id: string,
+): Promise<AuthUserRecord | null> {
+  const objectId = toObjectId(id);
+  if (!objectId) return null;
+  return authUserCollection(db).findOne({ _id: objectId });
+}
+
+export function resolveUserRole(user: Pick<AuthUserDocument, "role">): UserRole | null {
+  return isUserRole(user.role) ? user.role : null;
+}
+
+/**
+ * Customers must have a valid phone number to be considered onboarded.
+ * Staff accounts are created with a phone, so the same check applies.
+ */
+export function isOnboardingComplete(user: Pick<AuthUserDocument, "phone">): boolean {
+  return normalizePhone(user.phone) !== null;
+}
+
+export function toMeResponse(user: AuthUserRecord | AuthUserDocument, role: UserRole): MeResponse {
+  return {
+    id: user._id.toString(),
+    role,
+    name: user.name,
+    email: user.email,
+    phone: normalizePhone(user.phone),
+    image: user.image ?? null,
+    onboardingComplete: isOnboardingComplete(user),
+    mustChangePassword: Boolean(user.mustChangePassword),
+  };
+}
+
+/**
+ * Updates only the app-owned profile/policy fields. Role, disabledAt and
+ * email are deliberately not accepted here; role changes go through the
+ * database and policy changes through dedicated admin services.
+ */
+export async function updateAuthProfile(
+  db: Db,
+  id: string,
+  updates: AuthProfileUpdate,
+): Promise<AuthUserRecord | null> {
+  const objectId = toObjectId(id);
+  if (!objectId) return null;
+
+  const set: Record<string, unknown> = { updatedAt: new Date() };
+  if (updates.phone !== undefined) set.phone = updates.phone;
+  if (updates.name !== undefined) set.name = updates.name;
+  if (updates.mustChangePassword !== undefined) {
+    set.mustChangePassword = updates.mustChangePassword;
+  }
+
+  return authUserCollection(db).findOneAndUpdate(
+    { _id: objectId },
+    { $set: set },
+    { returnDocument: "after" },
+  );
+}

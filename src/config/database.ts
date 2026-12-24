@@ -1,4 +1,5 @@
 import mongoose from "mongoose";
+import type { Db } from "mongodb";
 import { extractDatabaseName } from "./env-schema.js";
 import { env } from "./env.js";
 import { logger } from "./logger.js";
@@ -43,6 +44,19 @@ export async function disconnectDatabase(): Promise<void> {
   if (mongoose.connection.readyState !== 0) {
     await mongoose.disconnect();
   }
+}
+
+/**
+ * Native MongoDB database handle for drivers and adapters that bypass
+ * Mongoose (for example the Better Auth MongoDB adapter). Throws when the
+ * connection is not ready so callers can map it to a 503 error.
+ */
+export function getDatabase(): Db {
+  const db = mongoose.connection.db;
+  if (mongoose.connection.readyState !== 1 || !db) {
+    throw new Error("Database is not connected");
+  }
+  return db;
 }
 
 export async function pingDatabase(timeoutMs = 2_000): Promise<void> {

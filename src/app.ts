@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import express, { type Express } from "express";
 import helmet from "helmet";
 import { pinoHttp } from "pino-http";
+import { getAuthHandler } from "./config/auth.js";
 import { env } from "./config/env.js";
 import { logger } from "./config/logger.js";
 import { errorHandler, notFoundHandler } from "./middleware/error-handler.js";
@@ -10,6 +11,7 @@ import {
   type ApiRateLimitOptions,
 } from "./middleware/rate-limit.js";
 import { healthHandler } from "./routes/health.js";
+import { meRouter } from "./routes/me.js";
 
 const REQUEST_ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
 
@@ -61,13 +63,27 @@ export function createApp(options: CreateAppOptions = {}): Express {
   );
 
   app.use(helmet());
-  app.use(express.json({ limit: "1mb" }));
-  app.use(express.urlencoded({ extended: false, limit: "100kb" }));
 
   // Health checks stay outside the API limiter so uptime monitors are not throttled.
   app.get("/api/health", healthHandler);
 
   app.use("/api", createApiRateLimiter(options.rateLimit));
+
+  // Better Auth reads the raw request stream, so it must run before the JSON
+  // and form body parsers. The handler is resolved per request so app creation
+  // does not depend on an already-open database connection.
+  app.all("/api/auth/{*splat}", async (req, res, next) => {
+    try {
+      await getAuthHandler()(req, res);
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  app.use(express.json({ limit: "1mb" }));
+  app.use(express.urlencoded({ extended: false, limit: "100kb" }));
+
+  app.use("/api/me", meRouter);
 
   // Feature routers are mounted under /api from later sections.
   app.use(notFoundHandler);

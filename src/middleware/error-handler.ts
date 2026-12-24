@@ -1,4 +1,5 @@
 import type { NextFunction, Request, Response } from "express";
+import { isAPIError } from "better-auth/api";
 import { ZodError } from "zod";
 import { AppError, type ErrorField } from "../lib/errors.js";
 import { logger as rootLogger } from "../config/logger.js";
@@ -67,6 +68,32 @@ export function errorHandler(
 
   if (error instanceof ZodError) {
     errorResponse(res, 422, "VALIDATION_ERROR", "Validation failed", zodFields(error));
+    return;
+  }
+
+  if (isAPIError(error)) {
+    const status = error.statusCode >= 400 && error.statusCode < 600 ? error.statusCode : 500;
+    if (status >= 500) {
+      log.error({ err: error }, "Better Auth server call failed");
+      errorResponse(res, 500, "INTERNAL_ERROR", "Internal server error");
+      return;
+    }
+    const rawCode = typeof error.body?.code === "string" ? error.body.code : "";
+    const code = /^[A-Z0-9_]{2,64}$/.test(rawCode)
+      ? rawCode
+      : status === 401
+        ? "UNAUTHENTICATED"
+        : status === 403
+          ? "FORBIDDEN"
+          : status === 404
+            ? "NOT_FOUND"
+            : "BAD_REQUEST";
+    const rawMessage = error.body?.message ?? error.message;
+    const message =
+      typeof rawMessage === "string" && rawMessage.trim().length > 0
+        ? rawMessage
+        : "The request could not be processed";
+    errorResponse(res, status, code, message);
     return;
   }
 

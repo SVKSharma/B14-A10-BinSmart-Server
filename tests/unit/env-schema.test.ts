@@ -10,6 +10,10 @@ const baseEnv: NodeJS.ProcessEnv = {
   MONGODB_URI: "mongodb+srv://user:super-secret-pw@cluster.example/binsmart_dev?retryWrites=true",
   MONGODB_URI_TEST:
     "mongodb+srv://user:super-secret-pw@cluster.example/binsmart_test?retryWrites=true",
+  BETTER_AUTH_SECRET: "test-only-better-auth-secret-32-chars-minimum",
+  BETTER_AUTH_URL: "http://localhost:3000/",
+  GOOGLE_CLIENT_ID: "test-google-client-id.apps.googleusercontent.com",
+  GOOGLE_CLIENT_SECRET: "test-google-client-secret",
 };
 
 describe("extractDatabaseName", () => {
@@ -41,6 +45,7 @@ describe("parseEnv", () => {
     expect(env.port).toBe(4100);
     expect(env.clientUrl).toBe("http://localhost:3000");
     expect(env.serverPublicUrl).toBe("https://api.example.com");
+    expect(env.betterAuthUrl).toBe("http://localhost:3000");
     expect(env.databaseName).toBe("binsmart_test");
   });
 
@@ -118,5 +123,56 @@ describe("parseEnv", () => {
     }
     expect(message).toContain("MONGODB_URI_TEST");
     expect(message).not.toContain("super-secret-pw");
+  });
+
+  it("requires auth secrets and Google credentials", () => {
+    expect(() => parseEnv({ ...baseEnv, BETTER_AUTH_SECRET: undefined })).toThrow(
+      /BETTER_AUTH_SECRET: Required/,
+    );
+    expect(() => parseEnv({ ...baseEnv, BETTER_AUTH_SECRET: "too-short" })).toThrow(
+      /BETTER_AUTH_SECRET: Must be at least 32 characters/,
+    );
+    expect(() => parseEnv({ ...baseEnv, GOOGLE_CLIENT_ID: "" })).toThrow(
+      /GOOGLE_CLIENT_ID: Required/,
+    );
+    expect(() => parseEnv({ ...baseEnv, GOOGLE_CLIENT_SECRET: "   " })).toThrow(
+      /GOOGLE_CLIENT_SECRET: Required/,
+    );
+  });
+
+  it("requires BETTER_AUTH_URL to be an origin URL on the client origin", () => {
+    expect(() => parseEnv({ ...baseEnv, BETTER_AUTH_URL: "not-a-url" })).toThrow(
+      /BETTER_AUTH_URL/,
+    );
+    expect(() =>
+      parseEnv({ ...baseEnv, BETTER_AUTH_URL: "http://localhost:4000" }),
+    ).toThrow(/share the client origin/);
+    expect(() =>
+      parseEnv({ ...baseEnv, BETTER_AUTH_URL: "http://localhost:3000/api" }),
+    ).toThrow(/without a path/);
+    expect(
+      parseEnv({
+        ...baseEnv,
+        CLIENT_URL: "https://app.example.com/",
+        BETTER_AUTH_URL: "https://app.example.com/",
+      }).betterAuthUrl,
+    ).toBe("https://app.example.com");
+  });
+
+  it("never includes auth secret values in validation errors", () => {
+    const shortSecret = "short-secret-value";
+    let message = "";
+    try {
+      parseEnv({
+        ...baseEnv,
+        BETTER_AUTH_SECRET: shortSecret,
+        GOOGLE_CLIENT_ID: "",
+      });
+    } catch (error) {
+      message = error instanceof Error ? error.message : String(error);
+    }
+    expect(message).toContain("BETTER_AUTH_SECRET");
+    expect(message).toContain("GOOGLE_CLIENT_ID");
+    expect(message).not.toContain(shortSecret);
   });
 });

@@ -51,6 +51,12 @@ const rawEnvSchema = z.object({
   LOG_LEVEL: z.enum(LOG_LEVELS).default("info"),
   MONGODB_URI: optionalNonEmpty,
   MONGODB_URI_TEST: optionalNonEmpty,
+  BETTER_AUTH_SECRET: z
+    .string({ error: "Required" })
+    .min(32, "Must be at least 32 characters"),
+  BETTER_AUTH_URL: httpUrl,
+  GOOGLE_CLIENT_ID: z.string().trim().min(1, "Required"),
+  GOOGLE_CLIENT_SECRET: z.string().trim().min(1, "Required"),
 });
 
 export interface Env {
@@ -61,6 +67,10 @@ export interface Env {
   logLevel: (typeof LOG_LEVELS)[number];
   databaseUri: string;
   databaseName: string;
+  betterAuthSecret: string;
+  betterAuthUrl: string;
+  googleClientId: string;
+  googleClientSecret: string;
 }
 
 /**
@@ -99,6 +109,27 @@ function formatIssues(issues: z.core.$ZodIssue[]): string {
  */
 export function parseEnv(source: NodeJS.ProcessEnv): Env {
   const result = rawEnvSchema.superRefine((raw, ctx) => {
+    try {
+      const authUrl = new URL(raw.BETTER_AUTH_URL);
+      if (authUrl.pathname !== "/" || authUrl.search || authUrl.hash) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["BETTER_AUTH_URL"],
+          message: "Must be the app origin without a path, query or hash",
+        });
+      }
+      if (authUrl.origin !== new URL(raw.CLIENT_URL).origin) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["BETTER_AUTH_URL"],
+          message:
+            "Must share the client origin so auth cookies and OAuth callbacks are first-party",
+        });
+      }
+    } catch {
+      // Invalid URLs are already reported by the field schemas.
+    }
+
     if (raw.NODE_ENV === "test") {
       if (!raw.MONGODB_URI_TEST) {
         ctx.addIssue({
@@ -181,5 +212,9 @@ export function parseEnv(source: NodeJS.ProcessEnv): Env {
     logLevel: raw.LOG_LEVEL,
     databaseUri,
     databaseName,
+    betterAuthSecret: raw.BETTER_AUTH_SECRET,
+    betterAuthUrl: raw.BETTER_AUTH_URL,
+    googleClientId: raw.GOOGLE_CLIENT_ID,
+    googleClientSecret: raw.GOOGLE_CLIENT_SECRET,
   };
 }
