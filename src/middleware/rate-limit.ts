@@ -1,4 +1,4 @@
-import { rateLimit } from "express-rate-limit";
+import { ipKeyGenerator, rateLimit } from "express-rate-limit";
 
 export interface ApiRateLimitOptions {
   windowMs?: number;
@@ -16,6 +16,34 @@ export function createApiRateLimiter(options: ApiRateLimitOptions = {}) {
         error: {
           code: "RATE_LIMITED",
           message: "Too many requests. Please try again later.",
+        },
+      });
+    },
+  });
+}
+
+/**
+ * Tighter limiter for the image upload endpoint: 20 uploads per signed-in
+ * user per 10 minutes. Mount after `requireAuth` so the key is the verified
+ * user id; falls back to the client IP only if no auth context is present.
+ */
+export function createUploadRateLimiter(
+  options: { windowMs?: number; limit?: number } = {},
+) {
+  return rateLimit({
+    windowMs: options.windowMs ?? 10 * 60_000,
+    limit: options.limit ?? 20,
+    standardHeaders: "draft-8",
+    legacyHeaders: false,
+    keyGenerator: (req) => {
+      const userId = req.auth?.userId;
+      return userId ? `user:${userId}` : ipKeyGenerator(req.ip ?? "unknown");
+    },
+    handler: (_req, res) => {
+      res.status(429).json({
+        error: {
+          code: "RATE_LIMITED",
+          message: "Too many image uploads. Please wait a few minutes and try again.",
         },
       });
     },

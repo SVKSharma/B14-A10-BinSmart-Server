@@ -57,6 +57,7 @@ const rawEnvSchema = z.object({
   BETTER_AUTH_URL: httpUrl,
   GOOGLE_CLIENT_ID: z.string().trim().min(1, "Required"),
   GOOGLE_CLIENT_SECRET: z.string().trim().min(1, "Required"),
+  IMGBB_API_KEY: z.string({ error: "Required" }).trim().min(1, "Required"),
 });
 
 export interface Env {
@@ -71,6 +72,7 @@ export interface Env {
   betterAuthUrl: string;
   googleClientId: string;
   googleClientSecret: string;
+  imgbbApiKey: string;
 }
 
 /**
@@ -216,5 +218,6 @@ export function parseEnv(source: NodeJS.ProcessEnv): Env {
     betterAuthUrl: raw.BETTER_AUTH_URL,
     googleClientId: raw.GOOGLE_CLIENT_ID,
     googleClientSecret: raw.GOOGLE_CLIENT_SECRET,
+    imgbbApiKey: raw.IMGBB_API_KEY,
   };
 }

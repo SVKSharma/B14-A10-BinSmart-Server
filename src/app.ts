@@ -10,13 +10,25 @@ import {
   createApiRateLimiter,
   type ApiRateLimitOptions,
 } from "./middleware/rate-limit.js";
+import type { ImgbbUploadResult } from "./services/imgbb.js";
 import { healthHandler } from "./routes/health.js";
 import { meRouter } from "./routes/me.js";
+import { createUploadsRouter } from "./routes/uploads.js";
 
 const REQUEST_ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
 
 export interface CreateAppOptions {
   rateLimit?: ApiRateLimitOptions;
+  /** Injectable ImgBB upload call for tests; defaults to the real API client. */
+  uploadImage?: (image: {
+    buffer: Buffer;
+    bytes: number;
+    format: "jpg" | "png" | "webp";
+    mime: string;
+    width: number;
+    height: number;
+  }) => Promise<ImgbbUploadResult>;
+  uploadRateLimit?: { windowMs?: number; limit?: number };
 }
 
 export function createApp(options: CreateAppOptions = {}): Express {
@@ -84,6 +96,14 @@ export function createApp(options: CreateAppOptions = {}): Express {
   app.use(express.urlencoded({ extended: false, limit: "100kb" }));
 
   app.use("/api/me", meRouter);
+
+  app.use(
+    "/api/uploads",
+    createUploadsRouter({
+      upload: options.uploadImage,
+      rateLimit: options.uploadRateLimit,
+    }),
+  );
 
   // Feature routers are mounted under /api from later sections.
   app.use(notFoundHandler);

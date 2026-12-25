@@ -25,6 +25,7 @@ See `.env.example`. The server refuses to start when required values are missing
 - `BETTER_AUTH_SECRET`: at least 32 random characters. Never expose or log it.
 - `BETTER_AUTH_URL`: the public app origin (Next.js), e.g. `http://localhost:3000`. Auth routes are served by Express at `/api/auth/*` and reached through the app proxy.
 - `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET`: Google OAuth credentials. Authorized redirect URI: `${BETTER_AUTH_URL}/api/auth/callback/google` (dev: `http://localhost:3000/api/auth/callback/google`).
+- `IMGBB_API_KEY`: server-only ImgBB API key used by `POST /api/uploads`. Never returned to clients or logged.
 
 ## Authentication and roles
 
@@ -44,6 +45,23 @@ Better Auth runs inside Express with the MongoDB adapter. It owns the `user`, `s
 There is no bootstrap route, CLI requirement, default admin, or public way to become an admin. Register a normal account, then edit that user's `role` field to `"admin"` in MongoDB Atlas. Role and disabled status changes take effect on the next request.
 
 Operators are created later from the Admin area with a temporary password and `mustChangePassword=true`; their first login must change the password.
+
+## Image uploads
+
+`POST /api/uploads` accepts one multipart image in the `image` field plus a `purpose` field and stores it on ImgBB (API v1). It requires an authenticated session; the account role, onboarding and password-change rules are checked before the multipart body is parsed.
+
+- Limits: one file per request, **4 MB** max, max 8000 px per side and 40 MP total. Mounted after `requireAuth` and a dedicated per-user rate limit (20 uploads / 10 minutes).
+- Content validation: magic bytes via `file-type` (JPEG, PNG, WebP only — SVG, GIF, HTML, PDF and disguised files are rejected), dimensions via `image-size`. Filename and client MIME are ignored.
+- Purposes and allowed roles:
+  - `category` — admin (waste category image; required when saving a category in a later section)
+  - `operator-profile` — admin (operator profile image)
+  - `profile` — customer, operator, admin (own profile image)
+  - `waste` — customer with completed phone onboarding (`403 PROFILE_INCOMPLETE` otherwise)
+  - `collection-proof` — operator (collection proof image)
+- Response: `201 { data: { id, purpose, url, publicId, width, height, bytes, format, createdAt } }`. `url` is the direct ImgBB CDN URL on `https://i.ibb.co`; `deleteUrl` and owner are never returned.
+- Errors: `401 UNAUTHENTICATED`, `403 FORBIDDEN | PROFILE_INCOMPLETE | PASSWORD_CHANGE_REQUIRED | ACCOUNT_DISABLED`, `413 FILE_TOO_LARGE`, `422 VALIDATION_ERROR | INVALID_IMAGE_TYPE | INVALID_IMAGE_DIMENSIONS`, `429 RATE_LIMITED`, `502 UPLOAD_FAILED`, `504 UPLOAD_TIMEOUT`.
+- Persistence: one `uploads` document per upload (`owner`, `purpose`, `url`, `publicId`, `deleteUrl`, `bytes`, `format`, `width`, `height`, `attachedTo`, `orphanedAt`, timestamps). ImgBB API v1 has no documented server-side delete endpoint, so replacing an image calls `markUploadOrphaned` (keeps `deleteUrl` for manual cleanup) instead of deleting remotely; abandoned uploads are logged for best-effort cleanup.
+- Business services in later sections must validate owned uploads with `findOwnedUpload` / `attachUpload` (`src/services/uploads.ts`) before saving an image reference.
 
 ## Scripts
 

@@ -14,6 +14,7 @@ const baseEnv: NodeJS.ProcessEnv = {
   BETTER_AUTH_URL: "http://localhost:3000/",
   GOOGLE_CLIENT_ID: "test-google-client-id.apps.googleusercontent.com",
   GOOGLE_CLIENT_SECRET: "test-google-client-secret",
+  IMGBB_API_KEY: "SI_SECRET_IMGBB_KEY_QW8R2T7Y",
 };
 
 describe("extractDatabaseName", () => {
@@ -46,6 +47,7 @@ describe("parseEnv", () => {
     expect(env.clientUrl).toBe("http://localhost:3000");
     expect(env.serverPublicUrl).toBe("https://api.example.com");
     expect(env.betterAuthUrl).toBe("http://localhost:3000");
+    expect(env.imgbbApiKey).toBe("SI_SECRET_IMGBB_KEY_QW8R2T7Y");
     expect(env.databaseName).toBe("binsmart_test");
   });
 
@@ -174,5 +176,28 @@ describe("parseEnv", () => {
     expect(message).toContain("BETTER_AUTH_SECRET");
     expect(message).toContain("GOOGLE_CLIENT_ID");
     expect(message).not.toContain(shortSecret);
+  });
+
+  it("requires an ImgBB API key and never includes its value in validation errors", () => {
+    expect(() => parseEnv({ ...baseEnv, IMGBB_API_KEY: undefined })).toThrow(
+      /IMGBB_API_KEY: Required/,
+    );
+    expect(() => parseEnv({ ...baseEnv, IMGBB_API_KEY: "   " })).toThrow(
+      /IMGBB_API_KEY: Required/,
+    );
+
+    const leakedKey = "SI_SECRET_IMGBB_KEY_LEAK0TEST";
+    let message = "";
+    try {
+      parseEnv({
+        ...baseEnv,
+        IMGBB_API_KEY: leakedKey,
+        CLIENT_URL: "not-a-url",
+      });
+    } catch (error) {
+      message = error instanceof Error ? error.message : String(error);
+    }
+    expect(message).toContain("CLIENT_URL");
+    expect(message).not.toContain(leakedKey);
   });
 });
