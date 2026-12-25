@@ -100,6 +100,28 @@ Admin-only CRUD for waste categories (`/api/admin/categories`). Every route runs
 - `AdminCategory` DTO: `{ id, name, slug, description, image: { url, publicId }, acceptedExamples, pricePerKgPoisha, pricePerKg, active, inUse, createdAt, updatedAt }` (`pricePerKg` is the canonical BDT string with two decimals, e.g. `"25.00"`). Deleted rows, raw owner ids and upload internals are never serialized.
 - Errors: `401 UNAUTHENTICATED`, `403 FORBIDDEN | PASSWORD_CHANGE_REQUIRED | ACCOUNT_DISABLED`, `404 CATEGORY_NOT_FOUND | UPLOAD_NOT_FOUND`, `409 UPLOAD_ALREADY_ATTACHED | CATEGORY_IN_USE | CONFLICT`, `422 VALIDATION_ERROR` (with `fields: [{ path, message }]`).
 
+## Admin areas & recycling centers
+
+Admin-only CRUD for service areas (`/api/admin/areas`) and recycling centers (`/api/admin/recycling-centers`). Both routers sit behind `requireAuth()` + `requireRole("admin")`, always send `Cache-Control: no-store`, and share the same contract as admin categories (strict Zod bodies, server-side list state, 404 on malformed/unknown/deleted ids).
+
+| Route | Purpose | Response |
+|---|---|---|
+| `GET /api/admin/areas` | Live areas with `q` (name/city/description), `active=true\|false`, `sortBy` (`name`, `city`, `active`, `createdAt`, `updatedAt`), `sortOrder`, `page`, `limit` (default 10, max 50). | `{ data: AdminArea[], meta: { page, limit, total, pages, counts: { all, active, inactive } } }` |
+| `POST /api/admin/areas` | Create an area: `{ name, city, description, active? }` (active defaults to `true`). | `201 { data: AdminArea }` |
+| `GET /api/admin/areas/:id` | One live area with fresh `inUse`. | `{ data: AdminArea }` |
+| `PATCH /api/admin/areas/:id` | Partial edit of `name`, `city`, `description`, `active` (at least one field). | `{ data: AdminArea }` |
+| `DELETE /api/admin/areas/:id` | Soft delete unused areas (`deletedAt`, `active:false`) and release the name/city; referenced areas return `409 AREA_IN_USE`. | `{ data: { id, deleted: true } }` |
+| `GET /api/admin/recycling-centers` | Live centers with `q` (name/address/description), `active`, `sortBy` (`name`, `address`, `active`, `createdAt`, `updatedAt`), `sortOrder`, `page`, `limit`. | `{ data: AdminCenter[], meta: { page, limit, total, pages, counts } }` |
+| `POST /api/admin/recycling-centers` | Create a center: `{ name, address, description, active? }`. | `201 { data: AdminCenter }` |
+| `GET /api/admin/recycling-centers/:id` | One live center with fresh `inUse`. | `{ data: AdminCenter }` |
+| `PATCH /api/admin/recycling-centers/:id` | Partial edit of `name`, `address`, `description`, `active` (at least one field). | `{ data: AdminCenter }` |
+| `DELETE /api/admin/recycling-centers/:id` | Soft delete unused centers; referenced centers return `409 CENTER_IN_USE`. | `{ data: { id, deleted: true } }` |
+
+Rules:
+- Live uniqueness: area `name` + `city` (case-insensitive) and center `name` (case-insensitive) must be unique among non-deleted rows; duplicates return `409 CONFLICT`. Soft-deleted rows release their names.
+- `inUse` is computed from raw `collectionrequests`: `serviceArea.id` for areas and `items.recyclingCenter.id` for centers. Referenced rows cannot be deleted but can be deactivated.
+- Errors: `AREA_NOT_FOUND` / `CENTER_NOT_FOUND` 404, `AREA_IN_USE` / `CENTER_IN_USE` 409, `CONFLICT` 409, `VALIDATION_ERROR` 422, `UNAUTHENTICATED` 401, `FORBIDDEN` 403.
+
 ## Notifications
 
 In-app notifications are stored in the MongoDB `notifications` collection and scoped to the signed-in recipient. Every route requires an authenticated session (any role; disabled accounts and temporary-password operators are blocked) and returns `Cache-Control: no-store`.
