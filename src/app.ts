@@ -11,6 +11,7 @@ import {
   type ApiRateLimitOptions,
 } from "./middleware/rate-limit.js";
 import type { ImgbbUploadResult } from "./services/imgbb.js";
+import { adminCategoriesRouter } from "./routes/admin-categories.js";
 import { healthHandler } from "./routes/health.js";
 import { meRouter } from "./routes/me.js";
 import { notificationsRouter } from "./routes/notifications.js";
@@ -100,6 +101,7 @@ export function createApp(options: CreateAppOptions = {}): Express {
   app.use("/api/public", publicRouter);
   app.use("/api/me", meRouter);
   app.use("/api/notifications", notificationsRouter);
+  app.use("/api/admin/categories", adminCategoriesRouter);
 
   app.use(
     "/api/uploads",

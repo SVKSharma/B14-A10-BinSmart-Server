@@ -54,7 +54,7 @@ Operators are created later from the Admin area with a temporary password and `m
 - Limits: one file per request, **4 MB** max, max 8000 px per side and 40 MP total. Mounted after `requireAuth` and a dedicated per-user rate limit (20 uploads / 10 minutes).
 - Content validation: magic bytes via `file-type` (JPEG, PNG, WebP only — SVG, GIF, HTML, PDF and disguised files are rejected), dimensions via `image-size`. Filename and client MIME are ignored.
 - Purposes and allowed roles:
-  - `category` — admin (waste category image; required when saving a category in a later section)
+  - `category` — admin (waste category image; required when creating a category and optionally replaced when editing one, see Admin categories)
   - `operator-profile` — admin (operator profile image)
   - `profile` — customer, operator, admin (own profile image)
   - `waste` — customer with completed phone onboarding (`403 PROFILE_INCOMPLETE` otherwise)
@@ -79,6 +79,26 @@ Public, unauthenticated reads of active catalog data (used by the public website
 - Collections: `wastecategories` (`name`, unique live `slug`, `description`, `image { url, publicId }`, `acceptedExamples` 1–8, `pricePerKgPoisha` integer > 0, `active`, `deletedAt`, timestamps), `serviceareas` (`name`, `city`, `description`, `active`, `deletedAt`, timestamps; unique live `name + city`), `recyclingcenters` (`name`, unique live `name`, `address`, `description`, `active`, `deletedAt`, timestamps). Models live in `src/models/`; public reads and DTOs in `src/services/catalog.ts`.
 - Soft-delete uses `deletedAt`; uniqueness uses partial indexes over live rows (`deletedAt: null`) so deleting releases the slug/name for reuse. No public centers endpoint yet.
 - Deterministic demo seed: `npm run seed:catalog` (idempotent; creates/converges 6 active categories + 1 inactive, 7 active Dhaka areas + 1 inactive, 4 active recycling centers + 1 inactive). Local category illustrations live in the client at `/images/catalog/categories/*.svg`; `NODE_ENV=test` targets `MONGODB_URI_TEST`.
+
+## Admin categories
+
+Admin-only CRUD for waste categories (`/api/admin/categories`). Every route runs `requireAuth()` then `requireRole("admin")` (role is re-read from the database on each request) and returns `Cache-Control: no-store`. Customers/operators get `403 FORBIDDEN`; disabled accounts and temporary-password operators are blocked like every other protected route.
+
+| Method & path | Purpose | Response |
+|---|---|---|
+| `GET /api/admin/categories` | Live (non-deleted) categories with server-side search, status filter, sorting and pagination. | `{ data: AdminCategory[], meta: { page, limit, total, pages, counts: { all, active, inactive } } }` |
+| `POST /api/admin/categories` | Create a category from an owned `category` upload. | `201 { data: AdminCategory }` |
+| `GET /api/admin/categories/:id` | One live category (active or inactive) with fresh `inUse`. Malformed, unknown and deleted ids all return `404 CATEGORY_NOT_FOUND`. | `{ data: AdminCategory }` |
+| `PATCH /api/admin/categories/:id` | Partial edit (name, description, image replacement, accepted examples, price, active). At least one field is required. | `{ data: AdminCategory }` |
+| `DELETE /api/admin/categories/:id` | Soft-delete an unused category (`deletedAt` set, slug released, attached upload orphaned). Any `collectionrequests.items.category` reference → `409 CATEGORY_IN_USE`; deactivate those instead. | `{ data: { id, deleted: true } }` |
+
+- List query (`z.strictObject`, so unknown/repeated params → `422 VALIDATION_ERROR`): `page` 1–10000 (default 1), `limit` 1–50 (default 10), `q` ≤100 characters (case-insensitive literal search over name, slug and description), `active` `"true" | "false"`, `sortBy` `name | pricePerKgPoisha | active | createdAt | updatedAt` (default `createdAt`), `sortOrder` `asc | desc` (default `desc`). `meta.pages` is at least 1; `meta.counts` always reflects the whole live catalog and ignores the current search/status filter.
+- Create body (`z.strictObject`): `name` (1–80, trimmed/whitespace-collapsed), `description` (1–1000), `imageUploadId` (owned, non-orphaned `category` upload), `acceptedExamples` (1–8 unique non-empty strings, each ≤120), `pricePerKg` (BDT string or number from 0.01 to 100000.00 with at most 2 decimals, stored as integer poisha), optional `active` (default `true`). Update accepts the same fields all optional, plus `active`; sending other fields is rejected. See `src/services/admin-categories.ts` (`adminCategoryCreateSchema`, `adminCategoryUpdateSchema`, `adminCategoryListQuerySchema`).
+- Slugs are derived from `name` on create (`slugifyCategoryName`), retried with a numeric suffix (`food-scraps-2`) if a live slug collides, and **never change on rename** so public links stay stable. Soft-deleted slugs become available again. `slug` and `pricePerKgPoisha` are server-derived and never accepted from clients.
+- Images: `imageUploadId` must belong to the requesting admin, have purpose `category`, not be orphaned and not be attached elsewhere. Missing, wrong-purpose, orphaned or another user's uploads are indistinguishable (`404 UPLOAD_NOT_FOUND`); an owned upload already attached to another record is `409 UPLOAD_ALREADY_ATTACHED`; re-sending the upload already attached to the same category is idempotent. Creating attaches the upload to the new category id before insert and marks it orphaned (`category-create-failed`) if the insert fails. Replacing an image attaches the new upload and marks the previous upload orphaned (`category-image-replaced`, keeping `deleteUrl` for manual cleanup). Deleting marks attached uploads orphaned (`category-deleted`).
+- Deletion guard reads the raw `collectionrequests` collection (`distinct`/`findOne` on `items.category`) so it already works once Section 14 creates request data; before then the collection is simply absent and nothing is in use. The guard is enforced server-side even if a client sends `DELETE` directly; `409 CATEGORY_IN_USE` tells the admin to deactivate instead. `inUse` is included on every `AdminCategory` DTO so the UI can disable delete with guidance.
+- `AdminCategory` DTO: `{ id, name, slug, description, image: { url, publicId }, acceptedExamples, pricePerKgPoisha, pricePerKg, active, inUse, createdAt, updatedAt }` (`pricePerKg` is the canonical BDT string with two decimals, e.g. `"25.00"`). Deleted rows, raw owner ids and upload internals are never serialized.
+- Errors: `401 UNAUTHENTICATED`, `403 FORBIDDEN | PASSWORD_CHANGE_REQUIRED | ACCOUNT_DISABLED`, `404 CATEGORY_NOT_FOUND | UPLOAD_NOT_FOUND`, `409 UPLOAD_ALREADY_ATTACHED | CATEGORY_IN_USE | CONFLICT`, `422 VALIDATION_ERROR` (with `fields: [{ path, message }]`).
 
 ## Notifications
 
@@ -118,6 +138,7 @@ In-app notifications are stored in the MongoDB `notifications` collection and sc
 
 - `GET /api/me` and `/api/me/*` return the standard JSON error shape with `Cache-Control: no-store`. Better Auth's own `/api/auth/*` endpoints return Better Auth's JSON shape (`{ code, message }`).
 - `GET/POST /api/notifications*` return `Cache-Control: no-store`, require auth for any role, and always scope queries/updates to the session user. Recipient ids are never read from the query string, params or body.
+- `/api/admin/categories*` return `Cache-Control: no-store`, require the admin role, reject unknown payload/query fields, and never accept slugs, poisha integers or image URLs directly. DELETE only soft-deletes unused categories and orphans their uploads.
 - `/api/public/*` reads require no session and ignore auth headers; only active, non-deleted rows are returned.
 - Better Auth's origin checks remain enabled in every environment, including tests.
 - `/api/me/change-password` clears `mustChangePassword` only after a successful password change; failed attempts leave the flag set.
