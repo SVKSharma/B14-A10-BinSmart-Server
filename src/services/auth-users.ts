@@ -40,6 +40,7 @@ export interface MeResponse {
 export interface AuthProfileUpdate {
   phone?: string;
   name?: string;
+  image?: string | null;
   mustChangePassword?: boolean;
 }
 
@@ -106,6 +107,7 @@ export async function updateAuthProfile(
   const set: Record<string, unknown> = { updatedAt: new Date() };
   if (updates.phone !== undefined) set.phone = updates.phone;
   if (updates.name !== undefined) set.name = updates.name;
+  if (updates.image !== undefined) set.image = updates.image;
   if (updates.mustChangePassword !== undefined) {
     set.mustChangePassword = updates.mustChangePassword;
   }
