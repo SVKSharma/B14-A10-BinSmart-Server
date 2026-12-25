@@ -10,6 +10,7 @@
     "start": "node dist/server.js",
     "typecheck": "tsc --noEmit",
     "lint": "eslint .",
+    "demo:notification": "tsx src/scripts/seed-demo-notification.ts",
     "test:watch": "cross-env NODE_ENV=test vitest"
   },
   "repository": {
