@@ -14,6 +14,7 @@ import type { ImgbbUploadResult } from "./services/imgbb.js";
 import { healthHandler } from "./routes/health.js";
 import { meRouter } from "./routes/me.js";
 import { notificationsRouter } from "./routes/notifications.js";
+import { publicRouter } from "./routes/public.js";
 import { createUploadsRouter } from "./routes/uploads.js";
 
 const REQUEST_ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
@@ -96,6 +97,7 @@ export function createApp(options: CreateAppOptions = {}): Express {
   app.use(express.json({ limit: "1mb" }));
   app.use(express.urlencoded({ extended: false, limit: "100kb" }));
 
+  app.use("/api/public", publicRouter);
   app.use("/api/me", meRouter);
   app.use("/api/notifications", notificationsRouter);
 

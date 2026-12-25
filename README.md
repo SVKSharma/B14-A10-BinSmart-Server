@@ -64,6 +64,22 @@ Operators are created later from the Admin area with a temporary password and `m
 - Persistence: one `uploads` document per upload (`owner`, `purpose`, `url`, `publicId`, `deleteUrl`, `bytes`, `format`, `width`, `height`, `attachedTo`, `orphanedAt`, timestamps). ImgBB API v1 has no documented server-side delete endpoint, so replacing an image calls `markUploadOrphaned` (keeps `deleteUrl` for manual cleanup) instead of deleting remotely; abandoned uploads are logged for best-effort cleanup.
 - Business services in later sections must validate owned uploads with `findOwnedUpload` / `attachUpload` (`src/services/uploads.ts`) before saving an image reference. Section 7's profile service (`src/services/profile.ts`) does this for `profile` uploads and calls `markUploadOrphaned` when a photo is replaced or removed.
 
+## Public catalog
+
+Public, unauthenticated reads of active catalog data (used by the public website and future customer forms). Unknown query parameters are rejected with `422 VALIDATION_ERROR`. Successful reads send `Cache-Control: public, max-age=30, stale-while-revalidate=60`; errors are `no-store`.
+
+| Method & path | Purpose | Response |
+|---|---|---|
+| `GET /api/public/categories` | Active, non-deleted waste categories in stable creation order. | `{ data: PublicCategory[] }` |
+| `GET /api/public/categories/:slug` | One active category by slug. Inactive, soft-deleted, unknown and malformed slugs all return `404 CATEGORY_NOT_FOUND`. | `{ data: PublicCategory }` |
+| `GET /api/public/areas` | Active, non-deleted service areas, sorted by city then name. | `{ data: PublicArea[] }` |
+
+- `PublicCategory`: `{ id, name, slug, description, image: { url, publicId }, acceptedExamples, pricePerKgPoisha }` (prices are integer poisha per kg; internal flags and timestamps are never serialized).
+- `PublicArea`: `{ id, name, city, description }`.
+- Collections: `wastecategories` (`name`, unique live `slug`, `description`, `image { url, publicId }`, `acceptedExamples` 1–8, `pricePerKgPoisha` integer > 0, `active`, `deletedAt`, timestamps), `serviceareas` (`name`, `city`, `description`, `active`, `deletedAt`, timestamps; unique live `name + city`), `recyclingcenters` (`name`, unique live `name`, `address`, `description`, `active`, `deletedAt`, timestamps). Models live in `src/models/`; public reads and DTOs in `src/services/catalog.ts`.
+- Soft-delete uses `deletedAt`; uniqueness uses partial indexes over live rows (`deletedAt: null`) so deleting releases the slug/name for reuse. No public centers endpoint yet.
+- Deterministic demo seed: `npm run seed:catalog` (idempotent; creates/converges 6 active categories + 1 inactive, 7 active Dhaka areas + 1 inactive, 4 active recycling centers + 1 inactive). Local category illustrations live in the client at `/images/catalog/categories/*.svg`; `NODE_ENV=test` targets `MONGODB_URI_TEST`.
+
 ## Notifications
 
 In-app notifications are stored in the MongoDB `notifications` collection and scoped to the signed-in recipient. Every route requires an authenticated session (any role; disabled accounts and temporary-password operators are blocked) and returns `Cache-Control: no-store`.
@@ -96,11 +112,13 @@ In-app notifications are stored in the MongoDB `notifications` collection and sc
 | `npm run typecheck` | TypeScript check |
 | `npm test` | Vitest unit + integration tests (uses `MONGODB_URI_TEST`) |
 | `npm run demo:notification -- <email>` | Seed one demo notification for an existing account (idempotent; uses `MONGODB_URI`, or `MONGODB_URI_TEST` when `NODE_ENV=test`) |
+| `npm run seed:catalog` | Seed/converge demo waste categories, service areas and recycling centers (idempotent; uses `MONGODB_URI`, or `MONGODB_URI_TEST` when `NODE_ENV=test`) |
 
 ## Behavior notes
 
 - `GET /api/me` and `/api/me/*` return the standard JSON error shape with `Cache-Control: no-store`. Better Auth's own `/api/auth/*` endpoints return Better Auth's JSON shape (`{ code, message }`).
 - `GET/POST /api/notifications*` return `Cache-Control: no-store`, require auth for any role, and always scope queries/updates to the session user. Recipient ids are never read from the query string, params or body.
+- `/api/public/*` reads require no session and ignore auth headers; only active, non-deleted rows are returned.
 - Better Auth's origin checks remain enabled in every environment, including tests.
 - `/api/me/change-password` clears `mustChangePassword` only after a successful password change; failed attempts leave the flag set.
 - Logs redact cookies, authorization headers, passwords and tokens. Never log `.env` values.
