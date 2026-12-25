@@ -17,10 +17,22 @@ import {
   toMeResponse,
   updateAuthProfile,
 } from "../services/auth-users.js";
+import { updateSelfProfile } from "../services/profile.js";
+
+const objectIdSchema = z
+  .string({ error: "Invalid image identifier." })
+  .regex(/^[0-9a-f]{24}$/i, "Invalid image identifier.");
 
 const completeProfileSchema = z.strictObject({
   phone: phoneSchema,
   name: nameSchema.optional(),
+});
+
+const updateMeSchema = z.strictObject({
+  name: nameSchema.optional(),
+  phone: phoneSchema.optional(),
+  /** Owned `profile` upload id to attach, or null to clear the photo. */
+  imageUploadId: z.union([objectIdSchema, z.null()]).optional(),
 });
 
 const changePasswordSchema = z.strictObject({
@@ -61,6 +73,36 @@ meRouter.get(
   requireAuth({ allowPasswordChangeRequired: true }),
   (req: Request, res: Response) => {
     res.json({ data: getAuthContext(req).user });
+  },
+);
+
+meRouter.patch(
+  "/",
+  requireAuth(),
+  async (req: Request, res: Response, next) => {
+    try {
+      const body = updateMeSchema.parse(req.body ?? {});
+      if (
+        body.name === undefined &&
+        body.phone === undefined &&
+        body.imageUploadId === undefined
+      ) {
+        throw new AppError(
+          422,
+          "VALIDATION_ERROR",
+          "Send at least one profile field to update.",
+        );
+      }
+      const authContext = getAuthContext(req);
+      const updated = await updateSelfProfile(
+        getDatabase(),
+        authContext.userId,
+        body,
+      );
+      res.json({ data: updated });
+    } catch (error) {
+      next(error);
+    }
   },
 );
 

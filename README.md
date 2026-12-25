@@ -34,6 +34,7 @@ Better Auth runs inside Express with the MongoDB adapter. It owns the `user`, `s
 - `POST /api/auth/sign-up/email`: public signup requires full name, valid Bangladeshi phone, and a password of 8–128 characters containing a letter and a digit. Always creates a `customer`.
 - `POST /api/auth/sign-in/email`, `POST /api/auth/sign-in/social` (Google), `POST /api/auth/sign-out`, `GET /api/auth/get-session`: Better Auth endpoints.
 - `GET /api/me`: authenticated; always re-reads the current database user and returns `{ id, role, name, email, phone, image, onboardingComplete, mustChangePassword }`. No-store.
+- `PATCH /api/me`: authenticated (normal auth rules: disabled accounts and temporary-password operators are blocked); updates the caller's own self-profile and returns the updated `/api/me` payload. The body is strictly validated with `z.strictObject` and accepts at most `name`, `phone` and `imageUploadId` (an owned `profile` upload id, or `null` to remove the photo); role, email, arbitrary image URLs and unknown fields are rejected with `422 VALIDATION_ERROR` without partial updates. Customers must end with a valid phone; staff may send a valid phone but are never required to. An upload must belong to the caller, have purpose `profile`, not be orphaned and not be attached elsewhere (`404 UPLOAD_NOT_FOUND`, `409 UPLOAD_ALREADY_ATTACHED`); re-sending the already-attached photo is idempotent. Replacing or clearing a photo marks the previous upload orphaned (keeps `deleteUrl` for manual cleanup). Email and role are never changed by this endpoint.
 - `POST /api/me/complete-profile`: authenticated; sets a valid phone (and optional full name) for Google onboarding that starts without a phone.
 - `POST /api/me/change-password`: authenticated wrapper around Better Auth. Validates the new password policy, requires the current password, revokes other sessions, and clears `mustChangePassword` only after a successful change.
 - Roles: `customer` (default), `operator`, `admin`. `role`, `disabledAt` and `mustChangePassword` are never accepted from public/profile payloads.
@@ -61,7 +62,28 @@ Operators are created later from the Admin area with a temporary password and `m
 - Response: `201 { data: { id, purpose, url, publicId, width, height, bytes, format, createdAt } }`. `url` is the direct ImgBB CDN URL on `https://i.ibb.co`; `deleteUrl` and owner are never returned.
 - Errors: `401 UNAUTHENTICATED`, `403 FORBIDDEN | PROFILE_INCOMPLETE | PASSWORD_CHANGE_REQUIRED | ACCOUNT_DISABLED`, `413 FILE_TOO_LARGE`, `422 VALIDATION_ERROR | INVALID_IMAGE_TYPE | INVALID_IMAGE_DIMENSIONS`, `429 RATE_LIMITED`, `502 UPLOAD_FAILED`, `504 UPLOAD_TIMEOUT`.
 - Persistence: one `uploads` document per upload (`owner`, `purpose`, `url`, `publicId`, `deleteUrl`, `bytes`, `format`, `width`, `height`, `attachedTo`, `orphanedAt`, timestamps). ImgBB API v1 has no documented server-side delete endpoint, so replacing an image calls `markUploadOrphaned` (keeps `deleteUrl` for manual cleanup) instead of deleting remotely; abandoned uploads are logged for best-effort cleanup.
-- Business services in later sections must validate owned uploads with `findOwnedUpload` / `attachUpload` (`src/services/uploads.ts`) before saving an image reference.
+- Business services in later sections must validate owned uploads with `findOwnedUpload` / `attachUpload` (`src/services/uploads.ts`) before saving an image reference. Section 7's profile service (`src/services/profile.ts`) does this for `profile` uploads and calls `markUploadOrphaned` when a photo is replaced or removed.
+
+## Notifications
+
+In-app notifications are stored in the MongoDB `notifications` collection and scoped to the signed-in recipient. Every route requires an authenticated session (any role; disabled accounts and temporary-password operators are blocked) and returns `Cache-Control: no-store`.
+
+| Method & path | Purpose | Response |
+|---|---|---|
+| `GET /api/notifications` | Caller's notifications, newest first. Query: `page` (default 1, 1–10000), `limit` (default 10, 1–50), `unread` (`true` filters to unread; `false`/omitted returns all). Unknown, repeated or out-of-range params → `422 VALIDATION_ERROR`. | `{ data: Notification[], meta: { page, limit, total, pages } }` (`pages` is at least 1) |
+| `GET /api/notifications/unread-count` | Caller's unread count for the bell badge. | `{ data: { unreadCount } }` |
+| `POST /api/notifications/:id/read` | Marks one owned notification read. Idempotent: re-reading keeps the original `readAt`. Malformed, unknown and other users' ids all return `404 NOTIFICATION_NOT_FOUND` without revealing whether the row exists. | `{ data: Notification }` |
+| `POST /api/notifications/read-all` | Marks every unread notification for the caller read in one update; other users are untouched. | `{ data: { updated, unreadCount } }` |
+
+`Notification` DTO: `{ id, type, title, body, link, readAt, createdAt }`. Internal fields (`user`, `dedupeKey`) are never serialized. `link` is an internal app path or `null`; the client validates it against the current user's role routes before rendering it as a link.
+
+- Types: `REQUEST_CREATED`, `REQUEST_APPROVED`, `REQUEST_REJECTED`, `REQUEST_CANCELLED`, `REQUEST_ASSIGNED`, `REQUEST_REASSIGNED`, `PICKUP_SCHEDULED`, `PICKUP_RESCHEDULED`, `WASTE_COLLECTED`, `PAYMENT_COMPLETED`, `RECYCLING_COMPLETED`, `REQUEST_COMPLETED`, `SYSTEM`.
+- Data model (`src/models/notification.ts`): `user` (required, indexed with `createdAt` and `readAt`), `type` enum, `title` (≤140), `body` (≤500), `link` (internal path or null, ≤2048), `readAt` (null until read), unique `dedupeKey` (≤200), timestamps. Notifications are never deleted in Phase 1.
+- Creation goes through `src/services/notifications.ts`:
+  - `notify(input)` / `notifyMany(inputs)` — one helper used by every business service. It validates the payload, inserts unless the `dedupeKey` already exists (concurrent duplicates converge on the stored row via the unique index), and **never throws**: a failure is logged with type, recipient and dedupe key for retry, so notification trouble can never roll back a business change. Call it after the business state change commits.
+  - `notificationDedupeKey({ type, requestId, userId })` → `${type}:${requestId}:${userId}` (event + request + recipient).
+  - `buildRequestNotifications(type, context)` / `notifyRequestEvent(type, context)` — lifecycle-event planner for later sections (requests, review, scheduling, collection, payments, recycling). It applies the recipient matrix (new request → all admins; approved → customer + operator; rejected → customer; cancelled → customer + assigned operator with admins never included; assigned → operator; reassigned → customer + new + previous operator; scheduled/rescheduled/collected/payment/recycling/request completed → customer), excludes the actor, picks role-specific links (`/dashboard/requests/:id`, `/operator/requests/:id`, `/admin/requests/:id`), writes the copy (reason/schedule/amount optional and clipped to limits) and delivers through `notifyMany`. It resolves to `[]` instead of throwing on planning errors.
+- Manual verification seed (no open test endpoint): after signing in or registering the account you want to demo, run `npm run demo:notification -- you@example.com`. It inserts one idempotent `SYSTEM` welcome notification linked to that account's role landing page; re-running it reports “Already present”. Use `NODE_ENV=test` to target `MONGODB_URI_TEST`.
 
 ## Scripts
 
@@ -73,10 +95,12 @@ Operators are created later from the Admin area with a temporary password and `m
 | `npm run lint` | ESLint |
 | `npm run typecheck` | TypeScript check |
 | `npm test` | Vitest unit + integration tests (uses `MONGODB_URI_TEST`) |
+| `npm run demo:notification -- <email>` | Seed one demo notification for an existing account (idempotent; uses `MONGODB_URI`, or `MONGODB_URI_TEST` when `NODE_ENV=test`) |
 
 ## Behavior notes
 
 - `GET /api/me` and `/api/me/*` return the standard JSON error shape with `Cache-Control: no-store`. Better Auth's own `/api/auth/*` endpoints return Better Auth's JSON shape (`{ code, message }`).
+- `GET/POST /api/notifications*` return `Cache-Control: no-store`, require auth for any role, and always scope queries/updates to the session user. Recipient ids are never read from the query string, params or body.
 - Better Auth's origin checks remain enabled in every environment, including tests.
 - `/api/me/change-password` clears `mustChangePassword` only after a successful password change; failed attempts leave the flag set.
 - Logs redact cookies, authorization headers, passwords and tokens. Never log `.env` values.
