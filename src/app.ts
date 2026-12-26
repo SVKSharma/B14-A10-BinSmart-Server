@@ -16,6 +16,7 @@ import {
   adminAreasRouter,
   adminCentersRouter,
 } from "./routes/admin-locations.js";
+import { customerRequestsRouter } from "./routes/customer-requests.js";
 import { healthHandler } from "./routes/health.js";
 import { meRouter } from "./routes/me.js";
 import { notificationsRouter } from "./routes/notifications.js";
@@ -105,6 +106,7 @@ export function createApp(options: CreateAppOptions = {}): Express {
   app.use("/api/public", publicRouter);
   app.use("/api/me", meRouter);
   app.use("/api/notifications", notificationsRouter);
+  app.use("/api/customer/requests", customerRequestsRouter);
   app.use("/api/admin/categories", adminCategoriesRouter);
   app.use("/api/admin/areas", adminAreasRouter);
   app.use("/api/admin/recycling-centers", adminCentersRouter);
