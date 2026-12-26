@@ -23,6 +23,7 @@ import { createCustomerRequestsRouter } from "./routes/customer-requests.js";
 import { healthHandler } from "./routes/health.js";
 import { meRouter } from "./routes/me.js";
 import { notificationsRouter } from "./routes/notifications.js";
+import { operatorRecyclingRouter } from "./routes/operator-recycling.js";
 import { operatorRequestsRouter } from "./routes/operator-requests.js";
 import { createPaymentCallbacksRouter } from "./routes/payment-callbacks.js";
 import { publicRouter } from "./routes/public.js";
@@ -130,6 +131,7 @@ export function createApp(options: CreateAppOptions = {}): Express {
       paymentProvider: options.paymentProvider,
     }),
   );
+  app.use("/api/operator", operatorRecyclingRouter);
   app.use("/api/operator/requests", operatorRequestsRouter);
   app.use("/api/admin/categories", adminCategoriesRouter);
   app.use("/api/admin/operators", adminOperatorsRouter);

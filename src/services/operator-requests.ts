@@ -347,7 +347,7 @@ function validationError(fields: ErrorField[]): AppError {
   return new AppError(422, "VALIDATION_ERROR", "Validation failed", fields);
 }
 
-function requestNotFound(): AppError {
+export function requestNotFound(): AppError {
   return new AppError(
     404,
     "REQUEST_NOT_FOUND",
@@ -361,7 +361,7 @@ function requestNotSchedulable(
   return new AppError(409, "REQUEST_NOT_SCHEDULABLE", message);
 }
 
-function parseRequestId(requestId: string): ObjectId | null {
+export function parseRequestId(requestId: string): ObjectId | null {
   if (!OBJECT_ID_PATTERN.test(requestId)) return null;
   try {
     return new ObjectId(requestId);
@@ -501,7 +501,7 @@ function toSummaryDto(
   };
 }
 
-function toDetailDto(
+export function toDetailDto(
   record: WithId<CollectionRequestDocument>,
 ): OperatorRequestDetailDto {
   return {
@@ -549,7 +549,7 @@ function toDetailDto(
   };
 }
 
-async function findOwnedRequestRecord(
+export async function findOwnedRequestRecord(
   operatorId: string,
   requestId: string,
 ): Promise<WithId<CollectionRequestDocument> | null> {
