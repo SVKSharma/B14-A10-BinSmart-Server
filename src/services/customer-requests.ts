@@ -307,6 +307,13 @@ export interface CustomerRequestCollectionDto {
   collectedAt: string | null;
 }
 
+export interface CustomerRequestScheduleDto {
+  pickupDate: string;
+  timeSlot: PickupTimeSlot;
+  scheduledAt: string;
+  updatedAt: string;
+}
+
 /** Full customer-safe detail. Internal actor ids and raw upload internals are omitted. */
 export interface CustomerRequestDetailDto {
   id: string;
@@ -325,6 +332,7 @@ export interface CustomerRequestDetailDto {
   estimatedFeePoisha: number;
   finalFeePoisha: number | null;
   operator: CustomerRequestOperatorDto | null;
+  schedule: CustomerRequestScheduleDto | null;
   collection: CustomerRequestCollectionDto | null;
   rejectionReason: string | null;
   rejectedAt: string | null;
@@ -550,6 +558,14 @@ function toDetailDto(
           name: operator.name,
           phone: operator.phone,
           image: operator.image,
+        }
+      : null,
+    schedule: record.schedule
+      ? {
+          pickupDate: record.schedule.pickupDate,
+          timeSlot: record.schedule.timeSlot,
+          scheduledAt: toIsoRequired(record.schedule.scheduledAt),
+          updatedAt: toIsoRequired(record.schedule.updatedAt),
         }
       : null,
     collection: record.collection

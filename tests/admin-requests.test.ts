@@ -95,6 +95,7 @@ const DETAIL_KEYS = [
   "rejectedAt",
   "rejectionReason",
   "requestNumber",
+  "schedule",
   "serviceArea",
   "status",
   "timeline",

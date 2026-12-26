@@ -116,6 +116,19 @@ export interface RequestCancellation {
   at: Date;
 }
 
+/**
+ * Operator-confirmed pickup schedule. Created when an assigned operator first
+ * saves a schedule (APPROVED → SCHEDULED) and updated in place on reschedule.
+ */
+export interface RequestSchedule {
+  pickupDate: string;
+  timeSlot: PickupTimeSlot;
+  scheduledAt: Date;
+  scheduledBy?: Types.ObjectId | null;
+  updatedAt: Date;
+  updatedBy?: Types.ObjectId | null;
+}
+
 export interface RequestTimelineEntry {
   type: string;
   at: Date;
@@ -135,6 +148,7 @@ export interface CollectionRequestDocument {
   operator?: Types.ObjectId | null;
   assignedAt?: Date | null;
   assignedBy?: Types.ObjectId | null;
+  schedule?: RequestSchedule | null;
   status: RequestStatus;
   paymentStatus: PaymentStatus;
   estimatedFeePoisha: number;
@@ -341,6 +355,22 @@ const cancellationSchema = new Schema<RequestCancellation>(
   { _id: false },
 );
 
+const scheduleSchema = new Schema<RequestSchedule>(
+  {
+    pickupDate: {
+      type: String,
+      required: true,
+      match: REQUEST_DATE_ONLY_PATTERN,
+    },
+    timeSlot: { type: String, required: true, enum: PICKUP_TIME_SLOTS },
+    scheduledAt: { type: Date, required: true },
+    scheduledBy: { type: Schema.Types.ObjectId, default: null },
+    updatedAt: { type: Date, required: true },
+    updatedBy: { type: Schema.Types.ObjectId, default: null },
+  },
+  { _id: false },
+);
+
 const timelineEntrySchema = new Schema<RequestTimelineEntry>(
   {
     type: { type: String, required: true, trim: true, minlength: 1, maxlength: 60 },
@@ -382,6 +412,7 @@ const collectionRequestSchema = new Schema<CollectionRequestDocument>(
     operator: { type: Schema.Types.ObjectId, ref: "User", default: null },
     assignedAt: { type: Date, default: null },
     assignedBy: { type: Schema.Types.ObjectId, default: null },
+    schedule: { type: scheduleSchema, default: null },
     status: { type: String, required: true, enum: REQUEST_STATUSES },
     paymentStatus: { type: String, required: true, enum: PAYMENT_STATUSES },
     estimatedFeePoisha: {
@@ -431,6 +462,8 @@ collectionRequestSchema.index({ requestNumber: 1 }, { unique: true });
 collectionRequestSchema.index({ customer: 1, createdAt: -1, _id: -1 });
 collectionRequestSchema.index({ customer: 1, status: 1, "pickup.preferredDate": 1 });
 collectionRequestSchema.index({ operator: 1, status: 1, createdAt: -1 });
+collectionRequestSchema.index({ operator: 1, createdAt: -1, _id: -1 });
+collectionRequestSchema.index({ operator: 1, "pickup.preferredDate": 1, _id: -1 });
 collectionRequestSchema.index({ status: 1, createdAt: -1 });
 collectionRequestSchema.index({ paymentStatus: 1, createdAt: -1 });
 collectionRequestSchema.index({ "serviceArea.id": 1, createdAt: -1 });

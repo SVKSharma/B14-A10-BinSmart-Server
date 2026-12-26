@@ -405,6 +405,12 @@ export interface RequestNotificationContext {
   reason?: string;
   /** Human pickup schedule, e.g. "28 Dec 2026, Morning (08:00–12:00)". */
   scheduleLabel?: string;
+  /**
+   * Optional suffix that makes the dedupe key unique per business occurrence
+   * for repeatable events such as reschedules, while retries of the same
+   * occurrence (same discriminator) still converge on one row.
+   */
+  dedupeDiscriminator?: string;
   /** Formatted payment amount, e.g. "৳ 1,250.00". */
   amountLabel?: string;
 }
@@ -620,6 +626,12 @@ export function buildRequestNotifications(
 
   return notificationEventRecipients(type, context).map((recipient) => {
     const copy = buildRequestCopy(type, recipient, context);
+    const baseDedupeKey = notificationDedupeKey({
+      type,
+      requestId: context.requestId,
+      userId: recipient.userId,
+    });
+    const discriminator = clip(context.dedupeDiscriminator, 40);
     return {
       recipient,
       input: {
@@ -628,11 +640,9 @@ export function buildRequestNotifications(
         title: copy.title,
         body: copy.body,
         link: REQUEST_LINKS[recipient.role](context.requestId),
-        dedupeKey: notificationDedupeKey({
-          type,
-          requestId: context.requestId,
-          userId: recipient.userId,
-        }),
+        dedupeKey: discriminator
+          ? `${baseDedupeKey}:${discriminator}`
+          : baseDedupeKey,
       },
     };
   });

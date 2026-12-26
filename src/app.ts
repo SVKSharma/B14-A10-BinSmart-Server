@@ -22,6 +22,7 @@ import { customerRequestsRouter } from "./routes/customer-requests.js";
 import { healthHandler } from "./routes/health.js";
 import { meRouter } from "./routes/me.js";
 import { notificationsRouter } from "./routes/notifications.js";
+import { operatorRequestsRouter } from "./routes/operator-requests.js";
 import { publicRouter } from "./routes/public.js";
 import { createUploadsRouter } from "./routes/uploads.js";
 
@@ -109,6 +110,7 @@ export function createApp(options: CreateAppOptions = {}): Express {
   app.use("/api/me", meRouter);
   app.use("/api/notifications", notificationsRouter);
   app.use("/api/customer/requests", customerRequestsRouter);
+  app.use("/api/operator/requests", operatorRequestsRouter);
   app.use("/api/admin/categories", adminCategoriesRouter);
   app.use("/api/admin/operators", adminOperatorsRouter);
   app.use("/api/admin/requests", adminRequestsRouter);

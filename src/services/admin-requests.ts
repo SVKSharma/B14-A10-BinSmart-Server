@@ -182,6 +182,13 @@ export interface AdminRequestCollectionDto {
   collectedAt: string | null;
 }
 
+export interface AdminRequestScheduleDto {
+  pickupDate: string;
+  timeSlot: PickupTimeSlot;
+  scheduledAt: string;
+  updatedAt: string;
+}
+
 export interface AdminRequestCancellationDto {
   byRole: RequestActorRole;
   reason: string | null;
@@ -231,6 +238,7 @@ export interface AdminRequestDetailDto {
   finalFeePoisha: number | null;
   operator: AdminRequestOperatorDto | null;
   assignedAt: string | null;
+  schedule: AdminRequestScheduleDto | null;
   collection: AdminRequestCollectionDto | null;
   rejectionReason: string | null;
   rejectedAt: string | null;
@@ -487,6 +495,14 @@ function toDetailDto(
         }
       : null,
     assignedAt: toIso(record.assignedAt),
+    schedule: record.schedule
+      ? {
+          pickupDate: record.schedule.pickupDate,
+          timeSlot: record.schedule.timeSlot,
+          scheduledAt: toIsoRequired(record.schedule.scheduledAt),
+          updatedAt: toIsoRequired(record.schedule.updatedAt),
+        }
+      : null,
     collection: record.collection
       ? {
           proofImage: toImageDto(record.collection.proofImage),
