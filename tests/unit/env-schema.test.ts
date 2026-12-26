@@ -178,6 +178,48 @@ describe("parseEnv", () => {
     expect(message).not.toContain(shortSecret);
   });
 
+  it("defaults payment settings to SSLCommerz sandbox and keeps credentials optional at parse time", () => {
+    const env = parseEnv(baseEnv);
+    expect(env.paymentProvider).toBe("sslcommerz");
+    expect(env.paymentSandbox).toBe(true);
+    expect(env.sslcommerzStoreId).toBeUndefined();
+    expect(env.sslcommerzStorePassword).toBeUndefined();
+
+    const configured = parseEnv({
+      ...baseEnv,
+      PAYMENT_PROVIDER: "sslcommerz",
+      PAYMENT_SANDBOX: " TRUE ",
+      SSLCOMMERZ_STORE_ID: "testbox",
+      SSLCOMMERZ_STORE_PASSWORD: "sandbox-secret-value",
+    });
+    expect(configured.paymentProvider).toBe("sslcommerz");
+    expect(configured.paymentSandbox).toBe(true);
+    expect(configured.sslcommerzStoreId).toBe("testbox");
+    expect(configured.sslcommerzStorePassword).toBe("sandbox-secret-value");
+  });
+
+  it("rejects live payments, unknown providers and never leaks payment secrets", () => {
+    expect(() => parseEnv({ ...baseEnv, PAYMENT_SANDBOX: "false" })).toThrow(
+      /PAYMENT_SANDBOX/,
+    );
+    expect(() => parseEnv({ ...baseEnv, PAYMENT_PROVIDER: "stripe" })).toThrow(
+      /PAYMENT_PROVIDER/,
+    );
+    const storePassword = "S21_SECRET_STORE_PASSWORD_LEAK";
+    let message = "";
+    try {
+      parseEnv({
+        ...baseEnv,
+        SSLCOMMERZ_STORE_PASSWORD: storePassword,
+        PAYMENT_SANDBOX: "no",
+      });
+    } catch (error) {
+      message = error instanceof Error ? error.message : String(error);
+    }
+    expect(message).toContain("PAYMENT_SANDBOX");
+    expect(message).not.toContain(storePassword);
+  });
+
   it("requires an ImgBB API key and never includes its value in validation errors", () => {
     expect(() => parseEnv({ ...baseEnv, IMGBB_API_KEY: undefined })).toThrow(
       /IMGBB_API_KEY: Required/,

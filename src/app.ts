@@ -18,13 +18,16 @@ import {
 } from "./routes/admin-locations.js";
 import { adminOperatorsRouter } from "./routes/admin-operators.js";
 import { adminRequestsRouter } from "./routes/admin-requests.js";
-import { customerRequestsRouter } from "./routes/customer-requests.js";
+import { customerPaymentsRouter } from "./routes/customer-payments.js";
+import { createCustomerRequestsRouter } from "./routes/customer-requests.js";
 import { healthHandler } from "./routes/health.js";
 import { meRouter } from "./routes/me.js";
 import { notificationsRouter } from "./routes/notifications.js";
 import { operatorRequestsRouter } from "./routes/operator-requests.js";
+import { createPaymentCallbacksRouter } from "./routes/payment-callbacks.js";
 import { publicRouter } from "./routes/public.js";
 import { createUploadsRouter } from "./routes/uploads.js";
+import type { PaymentProviderAdapter } from "./services/payment-provider.js";
 
 const REQUEST_ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
 
@@ -40,6 +43,11 @@ export interface CreateAppOptions {
     height: number;
   }) => Promise<ImgbbUploadResult>;
   uploadRateLimit?: { windowMs?: number; limit?: number };
+  /**
+   * Injectable payment provider for tests; defaults to the real SSLCommerz
+   * adapter configured from env. Callback and Pay Now routes share it.
+   */
+  paymentProvider?: PaymentProviderAdapter;
 }
 
 export function createApp(options: CreateAppOptions = {}): Express {
@@ -109,7 +117,19 @@ export function createApp(options: CreateAppOptions = {}): Express {
   app.use("/api/public", publicRouter);
   app.use("/api/me", meRouter);
   app.use("/api/notifications", notificationsRouter);
-  app.use("/api/customer/requests", customerRequestsRouter);
+  app.use(
+    "/api/customer/requests",
+    createCustomerRequestsRouter({
+      paymentProvider: options.paymentProvider,
+    }),
+  );
+  app.use("/api/customer/payments", customerPaymentsRouter);
+  app.use(
+    "/api/payments/sslcommerz",
+    createPaymentCallbacksRouter({
+      paymentProvider: options.paymentProvider,
+    }),
+  );
   app.use("/api/operator/requests", operatorRequestsRouter);
   app.use("/api/admin/categories", adminCategoriesRouter);
   app.use("/api/admin/operators", adminOperatorsRouter);

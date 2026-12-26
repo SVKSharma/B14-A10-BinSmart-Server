@@ -12,6 +12,8 @@ const LOG_LEVELS = [
 
 const NODE_ENVS = ["development", "test", "production"] as const;
 
+const PAYMENT_PROVIDERS = ["sslcommerz"] as const;
+
 const MONGODB_SCHEME = /^mongodb(\+srv)?:\/\//;
 
 function isHttpUrl(value: string): boolean {
@@ -58,6 +60,24 @@ const rawEnvSchema = z.object({
   GOOGLE_CLIENT_ID: z.string().trim().min(1, "Required"),
   GOOGLE_CLIENT_SECRET: z.string().trim().min(1, "Required"),
   IMGBB_API_KEY: z.string({ error: "Required" }).trim().min(1, "Required"),
+  PAYMENT_PROVIDER: z
+    .enum(PAYMENT_PROVIDERS, {
+      error: "PAYMENT_PROVIDER must be sslcommerz.",
+    })
+    .default("sslcommerz"),
+  PAYMENT_SANDBOX: z
+    .preprocess(
+      (value) =>
+        typeof value === "string" ? value.trim().toLowerCase() : value,
+      z
+        .enum(["true"], {
+          error: "PAYMENT_SANDBOX must be true; only sandbox payments are allowed.",
+        })
+        .default("true"),
+    )
+    .transform(() => true),
+  SSLCOMMERZ_STORE_ID: optionalNonEmpty,
+  SSLCOMMERZ_STORE_PASSWORD: optionalNonEmpty,
 });
 
 export interface Env {
@@ -73,6 +93,10 @@ export interface Env {
   googleClientId: string;
   googleClientSecret: string;
   imgbbApiKey: string;
+  paymentProvider: (typeof PAYMENT_PROVIDERS)[number];
+  paymentSandbox: boolean;
+  sslcommerzStoreId?: string;
+  sslcommerzStorePassword?: string;
 }
 
 /**
@@ -219,5 +243,9 @@ export function parseEnv(source: NodeJS.ProcessEnv): Env {
     googleClientId: raw.GOOGLE_CLIENT_ID,
     googleClientSecret: raw.GOOGLE_CLIENT_SECRET,
     imgbbApiKey: raw.IMGBB_API_KEY,
+    paymentProvider: raw.PAYMENT_PROVIDER,
+    paymentSandbox: raw.PAYMENT_SANDBOX,
+    sslcommerzStoreId: raw.SSLCOMMERZ_STORE_ID,
+    sslcommerzStorePassword: raw.SSLCOMMERZ_STORE_PASSWORD,
   };
 }
