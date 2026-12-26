@@ -67,3 +67,27 @@ export function calculateEstimatedFeePoisha(
   }
   return total;
 }
+
+/**
+ * Final collection fee: sum of per-line half-up rounded fees using each
+ * item's actual collected grams and the unit price saved at request creation.
+ * Prices and totals are never accepted from clients.
+ */
+export function calculateFinalFeePoisha(
+  items: readonly {
+    actualGrams: number;
+    unitPricePoishaPerKg: number;
+  }[],
+): number {
+  let total = 0;
+  for (const item of items) {
+    total += calculateLineFeePoisha(
+      item.actualGrams,
+      item.unitPricePoishaPerKg,
+    );
+    if (!Number.isSafeInteger(total)) {
+      throw new RangeError("Fee total overflowed safe integer precision.");
+    }
+  }
+  return total;
+}

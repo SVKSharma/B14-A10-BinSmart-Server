@@ -50,3 +50,23 @@ export function isDhakaDateTodayOrLater(
 ): boolean {
   return isValidDateOnly(value) && value >= dhakaDateString(now);
 }
+
+/** Whether a `YYYY-MM-DD` date falls on or before today's date in Dhaka. */
+export function isDhakaDateTodayOrEarlier(
+  value: string,
+  now: Date = new Date(),
+): boolean {
+  return isValidDateOnly(value) && value <= dhakaDateString(now);
+}
+
+/**
+ * Anchors a validated `YYYY-MM-DD` calendar date at 12:00 Asia/Dhaka so the
+ * same calendar day renders in Dhaka and UTC. Used for date-only business
+ * fields stored as `Date` (e.g. `collection.collectedAt`).
+ */
+export function dhakaDateAnchor(value: string): Date {
+  if (!isValidDateOnly(value)) {
+    throw new RangeError("Date must be a real YYYY-MM-DD calendar date.");
+  }
+  return new Date(`${value}T12:00:00+06:00`);
+}

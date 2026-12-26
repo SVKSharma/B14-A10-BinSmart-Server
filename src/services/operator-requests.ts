@@ -1,15 +1,32 @@
 import { ObjectId, type WithId } from "mongodb";
 import { z } from "zod";
 import { AppError, type ErrorField } from "../lib/errors.js";
-import { isDhakaDateTodayOrLater, isValidDateOnly } from "../lib/dhaka-date.js";
+import {
+  dhakaDateAnchor,
+  isDhakaDateTodayOrEarlier,
+  isDhakaDateTodayOrLater,
+  isValidDateOnly,
+} from "../lib/dhaka-date.js";
+import { formatPoishaLabel } from "../lib/money.js";
 import { formatPickupScheduleLabel } from "../lib/pickup-schedule.js";
-import { calculateLineFeePoisha } from "../lib/request-pricing.js";
+import {
+  calculateFinalFeePoisha,
+  calculateLineFeePoisha,
+  REQUEST_MAX_GRAMS,
+} from "../lib/request-pricing.js";
 import type { MeResponse } from "./auth-users.js";
 import { escapeRequestSearch } from "./customer-requests.js";
 import { notifyRequestEvent } from "./notifications.js";
 import {
+  attachUpload,
+  findOwnedUpload,
+  markUploadOrphaned,
+  markUploadOrphanedByPublicId,
+} from "./uploads.js";
+import {
   CollectionRequestModel,
   PICKUP_TIME_SLOTS,
+  REQUEST_MAX_ITEMS,
   REQUEST_STATUSES,
   type CollectionRequestDocument,
   type ImageRef,
@@ -29,6 +46,19 @@ export const OPERATOR_SCHEDULABLE_STATUSES: readonly RequestStatus[] = [
   "APPROVED",
   "SCHEDULED",
 ];
+
+/** Collection can be recorded while SCHEDULED (first save) or corrected while COLLECTED. */
+export const OPERATOR_COLLECTABLE_STATUSES: readonly RequestStatus[] = [
+  "SCHEDULED",
+  "COLLECTED",
+];
+
+/** Confirming the final fee is possible only while the request is COLLECTED. */
+export const OPERATOR_FEE_CONFIRMABLE_STATUSES: readonly RequestStatus[] = [
+  "COLLECTED",
+];
+
+export const OPERATOR_COLLECTION_NOTES_MAX = 1_000;
 
 export const OPERATOR_REQUEST_SORT_FIELDS = [
   "createdAt",
@@ -90,11 +120,73 @@ export const operatorRequestScheduleSchema = z.strictObject({
   }),
 });
 
+export const operatorRequestCollectionItemSchema = z.strictObject({
+  itemId: z
+    .string({ error: "Choose a waste category item." })
+    .regex(OBJECT_ID_PATTERN, "Invalid waste category item."),
+  actualGrams: z
+    .number({ error: "Enter the actual collected weight." })
+    .int("Actual weight must be a whole number of grams.")
+    .min(1, "Actual weight must be at least 1 gram.")
+    .max(
+      REQUEST_MAX_GRAMS,
+      `Actual weight cannot exceed ${REQUEST_MAX_GRAMS} grams.`,
+    ),
+});
+
+/**
+ * Strict collection payload: exactly one actual weight per stored item, a
+ * Dhaka today-or-earlier collection date, optional notes and optional proof
+ * upload id (`null` removes an existing proof on correction, omitted keeps
+ * it). Arbitrary totals, unit prices or unknown fields are rejected.
+ */
+export const operatorRequestCollectionSchema = z.strictObject({
+  items: z
+    .array(operatorRequestCollectionItemSchema, {
+      error: "Enter actual weights for every waste category.",
+    })
+    .min(1, "Enter actual weights for every waste category.")
+    .max(
+      REQUEST_MAX_ITEMS,
+      `A collection cannot have more than ${REQUEST_MAX_ITEMS} items.`,
+    ),
+  collectedDate: z
+    .string({ error: "Collection date is required." })
+    .trim()
+    .regex(DATE_ONLY_PATTERN, "Collection date must be a YYYY-MM-DD date.")
+    .refine((value) => isValidDateOnly(value), {
+      message: "Collection date must be a real calendar date.",
+    })
+    .refine((value) => isDhakaDateTodayOrEarlier(value), {
+      message: "Collection date cannot be in the future.",
+    }),
+  notes: z
+    .string({ error: "Collection notes must be text." })
+    .trim()
+    .max(
+      OPERATOR_COLLECTION_NOTES_MAX,
+      `Collection notes must be ${OPERATOR_COLLECTION_NOTES_MAX} characters or fewer.`,
+    )
+    .nullable()
+    .optional(),
+  proofImageUploadId: z
+    .string({ error: "Invalid proof image." })
+    .regex(OBJECT_ID_PATTERN, "Invalid proof image.")
+    .nullable()
+    .optional(),
+});
+
+/** Confirm-final-fee requests carry no body fields; unknown keys are rejected. */
+export const operatorRequestConfirmFeeSchema = z.strictObject({});
+
 export type OperatorRequestListQuery = z.infer<
   typeof operatorRequestListQuerySchema
 >;
 export type OperatorRequestScheduleInput = z.infer<
   typeof operatorRequestScheduleSchema
+>;
+export type OperatorRequestCollectionInput = z.infer<
+  typeof operatorRequestCollectionSchema
 >;
 
 export interface OperatorRequestImageDto {
@@ -139,6 +231,8 @@ export interface OperatorRequestItemDto {
   unitPricePoishaPerKg: number;
   estimatedGrams: number;
   estimatedLineFeePoisha: number;
+  /** Actual weight × saved unit price (half-up line fee), null before collection. */
+  actualLineFeePoisha: number | null;
   description: string | null;
   wasteImage: OperatorRequestImageDto | null;
   actualGrams: number | null;
@@ -276,6 +370,28 @@ function parseRequestId(requestId: string): ObjectId | null {
   }
 }
 
+function requestNotCollectable(
+  message = "Collection can only be recorded for scheduled or collected requests.",
+): AppError {
+  return new AppError(409, "REQUEST_NOT_COLLECTABLE", message);
+}
+
+function requestNotConfirmable(
+  message = "The final fee can only be confirmed after collection is recorded.",
+): AppError {
+  return new AppError(409, "REQUEST_NOT_CONFIRMABLE", message);
+}
+
+function uploadFieldError(
+  statusCode: number,
+  code: string,
+  message: string,
+): AppError {
+  return new AppError(statusCode, code, message, [
+    { path: "proofImageUploadId", message },
+  ]);
+}
+
 function toScheduleDto(
   schedule: WithId<CollectionRequestDocument>["schedule"],
 ): OperatorRequestScheduleDto | null {
@@ -327,6 +443,13 @@ function mapItem(item: RequestItemDocument): OperatorRequestItemDto {
       item.estimatedGrams,
       item.unitPricePoishaPerKg,
     ),
+    actualLineFeePoisha:
+      item.actualGrams === null || item.actualGrams === undefined
+        ? null
+        : calculateLineFeePoisha(
+            item.actualGrams,
+            item.unitPricePoishaPerKg,
+          ),
     description: item.description ?? null,
     wasteImage: toImageDto(item.wasteImage),
     actualGrams: item.actualGrams ?? null,
@@ -671,6 +794,367 @@ export async function scheduleOperatorRequest(params: {
         : undefined,
     },
   );
+
+  return toDetailDto(updated);
+}
+
+/**
+ * Records actual collected weights for every item on an assigned request.
+ * First save moves SCHEDULED → COLLECTED; a later save while COLLECTED is a
+ * correction. Each save recalculates and stores `finalFeePoisha` on the
+ * server from actual grams × the unit price saved at submission. The update is
+ * conditional on the observed status and `updatedAt`, so a concurrent
+ * correction or fee confirmation can never be silently overwritten.
+ */
+export async function recordOperatorCollection(params: {
+  operator: MeResponse;
+  requestId: string;
+  data: OperatorRequestCollectionInput;
+}): Promise<OperatorRequestDetailDto> {
+  const { operator, requestId, data } = params;
+  const requestObjectId = parseRequestId(requestId);
+  if (!requestObjectId) throw requestNotFound();
+
+  const current = await findOwnedRequestRecord(operator.id, requestId);
+  if (!current) throw requestNotFound();
+
+  if (
+    !(OPERATOR_COLLECTABLE_STATUSES as readonly string[]).includes(
+      current.status,
+    )
+  ) {
+    throw requestNotCollectable();
+  }
+
+  // The payload must identify every stored item exactly once: no missing,
+  // extra or duplicate rows are allowed.
+  const itemIndexById = new Map<string, number>();
+  current.items.forEach((item, index) => {
+    itemIndexById.set(item._id.toString().toLowerCase(), index);
+  });
+  const seenItemIds = new Set<string>();
+  const gramsByItemId = new Map<string, number>();
+  const fieldErrors: ErrorField[] = [];
+
+  data.items.forEach((input, index) => {
+    const normalizedId = input.itemId.toLowerCase();
+    if (!itemIndexById.has(normalizedId)) {
+      fieldErrors.push({
+        path: `items.${index}.itemId`,
+        message: "That waste category is not part of this request.",
+      });
+      return;
+    }
+    if (seenItemIds.has(normalizedId)) {
+      fieldErrors.push({
+        path: `items.${index}.itemId`,
+        message: "Each waste category can only be recorded once.",
+      });
+      return;
+    }
+    seenItemIds.add(normalizedId);
+    gramsByItemId.set(normalizedId, input.actualGrams);
+  });
+
+  if (seenItemIds.size < current.items.length) {
+    const missing = current.items.length - seenItemIds.size;
+    fieldErrors.push({
+      path: "items",
+      message: `Record actual weight for every waste category (${missing} missing).`,
+    });
+  }
+  if (fieldErrors.length > 0) throw validationError(fieldErrors);
+
+  const isCorrection = current.status === "COLLECTED";
+  const previousCollection = current.collection ?? null;
+  const previousProof = previousCollection?.proofImage ?? null;
+
+  // Resolve the optional proof image:
+  // - omitted → keep the existing proof (none on first save);
+  // - null → remove the existing proof;
+  // - upload id → attach a new operator-owned `collection-proof` asset.
+  let nextProofImage: ImageRef | null = previousProof;
+  let uploadIdToAttach: string | null = null;
+  const proofInput = data.proofImageUploadId;
+  if (proofInput === null) {
+    nextProofImage = null;
+  } else if (typeof proofInput === "string") {
+    const owned = await findOwnedUpload({
+      uploadId: proofInput,
+      ownerId: operator.id,
+      purposes: "collection-proof",
+    });
+    if (!owned) {
+      throw uploadFieldError(
+        404,
+        "UPLOAD_NOT_FOUND",
+        "The selected proof image could not be found.",
+      );
+    }
+    const attachedToThisRequest =
+      owned.attachedTo?.kind === "collection-proof" &&
+      owned.attachedTo.id.toString() === requestObjectId.toString();
+    if (owned.attachedTo && !attachedToThisRequest) {
+      throw uploadFieldError(
+        409,
+        "UPLOAD_ALREADY_ATTACHED",
+        "This proof image is already attached to another request.",
+      );
+    }
+    nextProofImage = { url: owned.url, publicId: owned.publicId };
+    if (!attachedToThisRequest) uploadIdToAttach = proofInput;
+  }
+
+  const nextNotes =
+    data.notes === undefined
+      ? (previousCollection?.notes ?? null)
+      : data.notes && data.notes.length > 0
+        ? data.notes
+        : null;
+
+  const updatedItems: RequestItemDocument[] = current.items.map((item) => ({
+    ...item,
+    actualGrams: gramsByItemId.get(item._id.toString().toLowerCase()) ?? null,
+  }));
+  const finalFeePoisha = calculateFinalFeePoisha(
+    updatedItems.map((item) => ({
+      actualGrams: item.actualGrams as number,
+      unitPricePoishaPerKg: item.unitPricePoishaPerKg,
+    })),
+  );
+  const totalActualGrams = updatedItems.reduce(
+    (total, item) => total + (item.actualGrams ?? 0),
+    0,
+  );
+  const collectedAt = dhakaDateAnchor(data.collectedDate);
+  const now = new Date();
+  const operatorObjectId = new ObjectId(operator.id);
+
+  let newlyAttachedUploadId: string | null = null;
+  if (uploadIdToAttach) {
+    try {
+      const attachedUpload = await attachUpload({
+        uploadId: uploadIdToAttach,
+        ownerId: operator.id,
+        purposes: "collection-proof",
+        attachedTo: {
+          kind: "collection-proof",
+          id: requestObjectId.toString(),
+        },
+      });
+      newlyAttachedUploadId = attachedUpload._id.toString();
+    } catch (error) {
+      if (error instanceof AppError && error.code === "UPLOAD_NOT_FOUND") {
+        throw uploadFieldError(
+          404,
+          "UPLOAD_NOT_FOUND",
+          "The selected proof image could not be found.",
+        );
+      }
+      if (error instanceof AppError && error.code === "UPLOAD_ALREADY_ATTACHED") {
+        throw uploadFieldError(
+          409,
+          "UPLOAD_ALREADY_ATTACHED",
+          "This proof image is already attached to another request.",
+        );
+      }
+      throw error;
+    }
+  }
+
+  const kgLabel = `${(totalActualGrams / 1000).toFixed(2)} kg`;
+  const categoryLabel = `${updatedItems.length} categor${updatedItems.length === 1 ? "y" : "ies"}`;
+  const feeLabel = formatPoishaLabel(finalFeePoisha);
+  const timelineMessage = isCorrection
+    ? `Collection corrected: ${kgLabel} across ${categoryLabel}. Final fee recalculated to ${feeLabel}.`
+    : `Collection recorded: ${kgLabel} across ${categoryLabel}. Final fee calculated as ${feeLabel}.`;
+
+  let result;
+  try {
+    result = await CollectionRequestModel.updateOne(
+      {
+        _id: requestObjectId,
+        operator: operatorObjectId,
+        status: current.status,
+        updatedAt: current.updatedAt,
+      },
+      {
+        $set: {
+          status: "COLLECTED",
+          items: updatedItems,
+          finalFeePoisha,
+          collection: {
+            proofImage: nextProofImage,
+            notes: nextNotes,
+            collectedAt,
+            collectedBy: previousCollection?.collectedBy ?? operatorObjectId,
+          },
+        },
+        $push: {
+          timeline: {
+            type: isCorrection ? "COLLECTION_UPDATED" : "COLLECTED",
+            at: now,
+            byRole: "operator",
+            byUser: operatorObjectId,
+            message: timelineMessage,
+            meta: {
+              collectedDate: data.collectedDate,
+              totalActualGrams,
+              finalFeePoisha,
+            },
+          },
+        },
+      },
+      { runValidators: true },
+    );
+  } catch (error) {
+    if (newlyAttachedUploadId) {
+      await markUploadOrphaned(newlyAttachedUploadId, "collection-save-failed");
+    }
+    throw error;
+  }
+
+  if (result.modifiedCount !== 1) {
+    if (newlyAttachedUploadId) {
+      await markUploadOrphaned(newlyAttachedUploadId, "collection-save-conflict");
+    }
+    const existing = await findOwnedRequestRecord(operator.id, requestId);
+    if (!existing) throw requestNotFound();
+    throw requestNotCollectable(
+      "This request changed or can no longer be collected. Refresh and try again.",
+    );
+  }
+
+  // Post-commit cleanup: the replaced or removed proof asset is marked
+  // orphaned for manual cleanup (ImgBB has no delete API).
+  if (previousProof && previousProof.publicId !== nextProofImage?.publicId) {
+    await markUploadOrphanedByPublicId({
+      publicId: previousProof.publicId,
+      ownerId: operator.id,
+      purposes: "collection-proof",
+      reason: "collection-proof-replaced",
+    });
+  }
+
+  const updated = await findOwnedRequestRecord(operator.id, requestId);
+  if (!updated) throw requestNotFound();
+
+  if (!isCorrection) {
+    await notifyRequestEvent("WASTE_COLLECTED", {
+      requestId: updated._id.toString(),
+      requestNumber: updated.requestNumber,
+      customer: {
+        id: updated.customer.toString(),
+        name: updated.customerSnapshot.name,
+      },
+      operator: { id: operator.id, name: operator.name },
+      actorId: operator.id,
+      actorRole: "operator",
+    });
+  }
+
+  return toDetailDto(updated);
+}
+
+/**
+ * Confirms the server-calculated final fee while the request is COLLECTED:
+ * recomputes the fee from stored actual grams × saved unit prices, moves the
+ * request to AWAITING_PAYMENT and notifies the customer. After this the
+ * actual weights and final fee are immutable (collection corrections are
+ * rejected by the state guard). Conditional on the observed `updatedAt` so a
+ * concurrent correction is never confirmed with a stale total.
+ */
+export async function confirmOperatorFinalFee(params: {
+  operator: MeResponse;
+  requestId: string;
+}): Promise<OperatorRequestDetailDto> {
+  const { operator, requestId } = params;
+  const requestObjectId = parseRequestId(requestId);
+  if (!requestObjectId) throw requestNotFound();
+
+  const current = await findOwnedRequestRecord(operator.id, requestId);
+  if (!current) throw requestNotFound();
+
+  if (
+    !(OPERATOR_FEE_CONFIRMABLE_STATUSES as readonly string[]).includes(
+      current.status,
+    )
+  ) {
+    throw requestNotConfirmable(
+      current.finalFeePoisha !== null || current.paymentStatus !== "UNPAID"
+        ? "The final fee for this request was already confirmed."
+        : "The final fee can only be confirmed after collection is recorded.",
+    );
+  }
+
+  const missingWeight = current.items.some(
+    (item) => item.actualGrams === null || item.actualGrams === undefined,
+  );
+  if (missingWeight || !current.collection) {
+    throw requestNotConfirmable(
+      "Record actual weight for every waste category before confirming the final fee.",
+    );
+  }
+
+  const finalFeePoisha = calculateFinalFeePoisha(
+    current.items.map((item) => ({
+      actualGrams: item.actualGrams as number,
+      unitPricePoishaPerKg: item.unitPricePoishaPerKg,
+    })),
+  );
+  const feeLabel = formatPoishaLabel(finalFeePoisha);
+  const now = new Date();
+  const operatorObjectId = new ObjectId(operator.id);
+
+  const result = await CollectionRequestModel.updateOne(
+    {
+      _id: requestObjectId,
+      operator: operatorObjectId,
+      status: "COLLECTED",
+      updatedAt: current.updatedAt,
+    },
+    {
+      $set: {
+        status: "AWAITING_PAYMENT",
+        finalFeePoisha,
+      },
+      $push: {
+        timeline: {
+          type: "FEE_CONFIRMED",
+          at: now,
+          byRole: "operator",
+          byUser: operatorObjectId,
+          message: `Final fee confirmed as ${feeLabel}. The customer has been notified to pay.`,
+          meta: { finalFeePoisha },
+        },
+      },
+    },
+    { runValidators: true },
+  );
+
+  if (result.modifiedCount !== 1) {
+    const existing = await findOwnedRequestRecord(operator.id, requestId);
+    if (!existing) throw requestNotFound();
+    throw requestNotConfirmable(
+      "This request changed or its final fee was already confirmed. Refresh and try again.",
+    );
+  }
+
+  const updated = await findOwnedRequestRecord(operator.id, requestId);
+  if (!updated) throw requestNotFound();
+
+  await notifyRequestEvent("FINAL_FEE_CONFIRMED", {
+    requestId: updated._id.toString(),
+    requestNumber: updated.requestNumber,
+    customer: {
+      id: updated.customer.toString(),
+      name: updated.customerSnapshot.name,
+    },
+    operator: { id: operator.id, name: operator.name },
+    actorId: operator.id,
+    actorRole: "operator",
+    amountLabel: feeLabel,
+  });
 
   return toDetailDto(updated);
 }

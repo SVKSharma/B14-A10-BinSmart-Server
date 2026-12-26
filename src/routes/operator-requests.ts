@@ -2,10 +2,14 @@ import { Router, type Request, type Response } from "express";
 import { requireAuth, requireRole, type AuthContext } from "../middleware/auth.js";
 import { AppError } from "../lib/errors.js";
 import {
+  confirmOperatorFinalFee,
   getOperatorRequestDetail,
   listOperatorRequests,
+  operatorRequestCollectionSchema,
+  operatorRequestConfirmFeeSchema,
   operatorRequestListQuerySchema,
   operatorRequestScheduleSchema,
+  recordOperatorCollection,
   scheduleOperatorRequest,
 } from "../services/operator-requests.js";
 
@@ -68,6 +72,41 @@ operatorRequestsRouter.post(
         operator: auth.user,
         requestId: getStringParam(req.params.id),
         data,
+      });
+      res.json({ data: updated });
+    } catch (error) {
+      next(error);
+    }
+  },
+);
+
+operatorRequestsRouter.post(
+  "/:id/collection",
+  async (req: Request, res: Response, next) => {
+    try {
+      const auth = getAuthContext(req);
+      const data = operatorRequestCollectionSchema.parse(req.body);
+      const updated = await recordOperatorCollection({
+        operator: auth.user,
+        requestId: getStringParam(req.params.id),
+        data,
+      });
+      res.json({ data: updated });
+    } catch (error) {
+      next(error);
+    }
+  },
+);
+
+operatorRequestsRouter.post(
+  "/:id/confirm-fee",
+  async (req: Request, res: Response, next) => {
+    try {
+      const auth = getAuthContext(req);
+      operatorRequestConfirmFeeSchema.parse(req.body ?? {});
+      const updated = await confirmOperatorFinalFee({
+        operator: auth.user,
+        requestId: getStringParam(req.params.id),
       });
       res.json({ data: updated });
     } catch (error) {

@@ -372,6 +372,7 @@ export const REQUEST_NOTIFICATION_TYPES = [
   "PICKUP_SCHEDULED",
   "PICKUP_RESCHEDULED",
   "WASTE_COLLECTED",
+  "FINAL_FEE_CONFIRMED",
   "PAYMENT_COMPLETED",
   "RECYCLING_COMPLETED",
   "REQUEST_COMPLETED",
@@ -481,6 +482,7 @@ export function notificationEventRecipients(
     case "PICKUP_SCHEDULED":
     case "PICKUP_RESCHEDULED":
     case "WASTE_COLLECTED":
+    case "FINAL_FEE_CONFIRMED":
     case "PAYMENT_COMPLETED":
     case "RECYCLING_COMPLETED":
     case "REQUEST_COMPLETED":
@@ -586,6 +588,13 @@ function buildRequestCopy(
       return {
         title: "Waste collected",
         body: `${number} has been collected. We'll confirm the final fee before payment.`,
+      };
+    case "FINAL_FEE_CONFIRMED":
+      return {
+        title: "Final fee ready",
+        body: amount
+          ? `The final fee for ${number} is ${amount}. Review it and pay from your dashboard.`
+          : `The final fee for ${number} is ready. Review it and pay from your dashboard.`,
       };
     case "PAYMENT_COMPLETED":
       return {

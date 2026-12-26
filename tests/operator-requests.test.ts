@@ -101,6 +101,7 @@ const DETAIL_KEYS = [
 
 const ITEM_KEYS = [
   "actualGrams",
+  "actualLineFeePoisha",
   "category",
   "description",
   "estimatedGrams",
@@ -291,8 +292,42 @@ async function setRequestFields(id: string, set: Record<string, unknown>) {
     .updateOne({ _id: new ObjectId(id) }, { $set: set });
 }
 
-async function dbRequest(id: string) {
-  return db.collection("collectionrequests").findOne({ _id: new ObjectId(id) });
+interface StoredRequest {
+  status?: string;
+  requestNumber?: string;
+  finalFeePoisha?: number | null;
+  schedule?: {
+    pickupDate?: string;
+    timeSlot?: string;
+    scheduledBy?: ObjectId;
+    updatedBy?: ObjectId;
+    scheduledAt?: Date | string;
+    updatedAt?: Date | string;
+  } | null;
+  collection?: {
+    collectedBy?: ObjectId;
+    notes?: string | null;
+    proofImage?: { url: string; publicId: string } | null;
+    collectedAt?: Date | string | null;
+  } | null;
+  items: Array<{
+    _id?: ObjectId;
+    actualGrams?: number | null;
+    unitPricePoishaPerKg: number;
+  }>;
+  timeline: Array<{
+    type: string;
+    byRole?: string | null;
+    message?: string | null;
+    meta?: Record<string, unknown> | null;
+  }>;
+  [key: string]: unknown;
+}
+
+async function dbRequest(id: string): Promise<StoredRequest | null> {
+  return (await db
+    .collection("collectionrequests")
+    .findOne({ _id: new ObjectId(id) })) as unknown as StoredRequest | null;
 }
 
 async function notificationsFor(userId: string) {
@@ -349,6 +384,100 @@ function scheduleBody(overrides: Record<string, unknown> = {}) {
   };
 }
 
+function collectionPath(id: string) {
+  return `/api/operator/requests/${id}/collection`;
+}
+
+function confirmFeePath(id: string) {
+  return `/api/operator/requests/${id}/confirm-fee`;
+}
+
+function expectedLineFee(grams: number, pricePerKgPoisha: number) {
+  return Math.floor((grams * pricePerKgPoisha + 500) / 1000);
+}
+
+function twoItemOverrides() {
+  return {
+    items: [
+      {
+        categoryId: categories.plastic!.id,
+        estimatedGrams: 1500,
+        description: "Clean bottles",
+      },
+      {
+        categoryId: categories.paper!.id,
+        estimatedGrams: 2000,
+        description: "Cardboard boxes",
+      },
+    ],
+  };
+}
+
+async function createScheduledRequest(
+  admin: TestUser,
+  customer: TestUser,
+  operator: TestUser,
+  overrides: Record<string, unknown> = {},
+) {
+  const created = await createApprovedRequest(
+    admin,
+    customer,
+    operator,
+    overrides,
+  );
+  const scheduled = await authed(
+    "post",
+    schedulePath(created.id),
+    operator.cookie,
+  ).send(scheduleBody());
+  expect(scheduled.status).toBe(200);
+  expect(scheduled.body.data.status).toBe("SCHEDULED");
+  const items = scheduled.body.data.items as Array<{
+    id: string;
+    unitPricePoishaPerKg: number;
+    estimatedGrams: number;
+    category: { slug: string };
+  }>;
+  return { ...created, items, scheduled: scheduled.body.data };
+}
+
+function collectionBody(
+  items: Array<Record<string, unknown>>,
+  overrides: Record<string, unknown> = {},
+) {
+  return {
+    items,
+    collectedDate: dhakaDateString(),
+    ...overrides,
+  };
+}
+
+async function insertProofUpload(
+  owner: TestUser,
+  overrides: Record<string, unknown> = {},
+) {
+  const id = new ObjectId();
+  const doc = {
+    _id: id,
+    owner: new ObjectId(owner.userId),
+    purpose: "collection-proof",
+    url: `https://i.ibb.co/s20/${id.toString()}.png`,
+    publicId: `s20-proof-${id.toString()}`,
+    deleteUrl: `https://ibb.co/delete/${id.toString()}`,
+    bytes: 128,
+    format: "png",
+    width: 16,
+    height: 16,
+    attachedTo: null,
+    orphanedAt: null,
+    createdAt: new Date(),
+    updatedAt: new Date(),
+    ...overrides,
+  };
+  await db.collection("uploads").insertOne(doc);
+  return doc;
+}
+
 beforeAll(async () => {
   if (!env.databaseName.endsWith("_test")) {
     throw new Error("Integration tests require a *_test database");
@@ -381,6 +510,12 @@ describe("operator requests access control", () => {
       ["get", "/api/operator/requests"],
       ["get", `/api/operator/requests/${requestId}`],
       ["post", schedulePath(requestId), scheduleBody()],
+      [
+        "post",
+        collectionPath(requestId),
+        collectionBody([{ itemId: new ObjectId().toString(), actualGrams: 1000 }]),
+      ],
+      ["post", confirmFeePath(requestId)],
     ];
 
     for (const [method, path, body] of routes) {
@@ -1350,5 +1485,1102 @@ describe("POST /api/operator/requests/:id/schedule", () => {
     ).filter((row) => String(row.type).startsWith("PICKUP_"));
     expect(oldNotifications).toHaveLength(0);
     expect(newNotifications).toHaveLength(0);
+  });
+});
+
+function poishaLabel(poisha: number): string {
+  return `৳ ${new Intl.NumberFormat("en-US", {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  }).format(poisha / 100)}`;
+}
+
+describe("operator collection and final fee (Section 20)", () => {
+  it("rejects invalid collection payloads without mutating the request", async () => {
+    const admin = await createUser("admin", {}, { name: "Admin S20" });
+    const customer = await createUser("customer", {}, { name: "Customer S20" });
+    const operator = await createUser("operator", {}, { name: "Operator S20" });
+    const operatorB = await createUser("operator", {}, { name: "Operator S20 B" });
+    const { id, items, requestNumber } = await createScheduledRequest(
+      admin,
+      customer,
+      operator,
+      twoItemOverrides(),
+    );
+    const before = await dbRequest(id);
+    const [first, second] = items;
+    const valid: Array<Record<string, unknown>> = [
+      { itemId: first!.id, actualGrams: 2000 },
+      { itemId: second!.id, actualGrams: 500 },
+    ];
+
+    const cases: Array<{
+      label: string;
+      body: Record<string, unknown>;
+      path: string;
+      messagePart?: string;
+    }> = [
+      {
+        label: "missing items",
+        body: { collectedDate: dhakaDateString() },
+        path: "items",
+      },
+      { label: "empty items", body: collectionBody([]), path: "items" },
+      {
+        label: "missing one stored item",
+        body: collectionBody([valid[0]!]),
+        path: "items",
+        messagePart: "missing",
+      },
+      {
+        label: "extra unknown item",
+        body: collectionBody([
+          ...valid,
+          { itemId: new ObjectId().toString(), actualGrams: 100 },
+        ]),
+        path: "items.2.itemId",
+      },
+      {
+        label: "duplicate item",
+        body: collectionBody([valid[0]!, valid[0]!]),
+        path: "items.1.itemId",
+        messagePart: "only be recorded once",
+      },
+      {
+        label: "zero grams",
+        body: collectionBody([
+          { itemId: first!.id, actualGrams: 0 },
+          valid[1]!,
+        ]),
+        path: "items.0.actualGrams",
+      },
+      {
+        label: "fractional grams",
+        body: collectionBody([
+          { itemId: first!.id, actualGrams: 12.5 },
+          valid[1]!,
+        ]),
+        path: "items.0.actualGrams",
+      },
+      {
+        label: "string grams",
+        body: collectionBody([
+          { itemId: first!.id, actualGrams: "2000" },
+          valid[1]!,
+        ]),
+        path: "items.0.actualGrams",
+      },
+      {
+        label: "over-limit grams",
+        body: collectionBody([
+          { itemId: first!.id, actualGrams: 10_000_001 },
+          valid[1]!,
+        ]),
+        path: "items.0.actualGrams",
+      },
+      {
+        label: "missing collection date",
+        body: { items: valid },
+        path: "collectedDate",
+      },
+      {
+        label: "malformed collection date",
+        body: collectionBody(valid, { collectedDate: "2026-02-30" }),
+        path: "collectedDate",
+      },
+      {
+        label: "future collection date",
+        body: collectionBody(valid, { collectedDate: pickupDate(1) }),
+        path: "collectedDate",
+        messagePart: "future",
+      },
+      {
+        label: "notes too long",
+        body: collectionBody(valid, { notes: "x".repeat(1001) }),
+        path: "notes",
+      },
+      {
+        label: "malformed proof upload id",
+        body: collectionBody(valid, { proofImageUploadId: "not-an-object-id" }),
+        path: "proofImageUploadId",
+      },
+      {
+        label: "injected final fee at top level",
+        body: collectionBody(valid, { finalFeePoisha: 1 }),
+        path: "",
+        messagePart: "finalFeePoisha",
+      },
+      {
+        label: "injected status at top level",
+        body: collectionBody(valid, { status: "AWAITING_PAYMENT" }),
+        path: "",
+        messagePart: "status",
+      },
+      {
+        label: "injected unit price on an item",
+        body: collectionBody([
+          { ...valid[0]!, unitPricePoishaPerKg: 1 },
+          valid[1]!,
+        ]),
+        path: "items.0",
+        messagePart: "unitPricePoishaPerKg",
+      },
+      {
+        label: "injected subtotal on an item",
+        body: collectionBody([
+          { ...valid[0]!, lineFeePoisha: 1 },
+          valid[1]!,
+        ]),
+        path: "items.0",
+        messagePart: "lineFeePoisha",
+      },
+    ];
+
+    for (const testCase of cases) {
+      const res = await authed(
+        "post",
+        collectionPath(id),
+        operator.cookie,
+      ).send(testCase.body);
+      expectValidationError(res, testCase.path, testCase.messagePart);
+      const after = await dbRequest(id);
+      expect(after?.status, testCase.label).toBe("SCHEDULED");
+      expect(after?.finalFeePoisha, testCase.label).toBeNull();
+      expect(after?.collection, testCase.label).toBeNull();
+      expect(after?.timeline.length, testCase.label).toBe(
+        before?.timeline.length,
+      );
+    }
+    expect(await allNotifications().then((rows) => rows.filter((row) => row.type === "WASTE_COLLECTED"))).toHaveLength(0);
+
+    // Foreign, malformed and unknown requests stay 404; an APPROVED (not yet
+    // scheduled) request is a 409 conflict.
+    const foreign = await authed(
+      "post",
+      collectionPath(id),
+      operatorB.cookie,
+    ).send(collectionBody(valid));
+    expect(foreign.status).toBe(404);
+    expect(foreign.body.error.code).toBe("REQUEST_NOT_FOUND");
+
+    for (const badId of ["not-an-id", new ObjectId().toString()]) {
+      const res = await authed(
+        "post",
+        collectionPath(badId),
+        operator.cookie,
+      ).send(collectionBody(valid));
+      expect(res.status).toBe(404);
+      expect(res.body.error.code).toBe("REQUEST_NOT_FOUND");
+    }
+
+    const approvedOnly = await createApprovedRequest(
+      admin,
+      customer,
+      operator,
+      twoItemOverrides(),
+    );
+    const approvedDetail = await authed(
+      "get",
+      `/api/operator/requests/${approvedOnly.id}`,
+      operator.cookie,
+    );
+    const approvedItems = approvedDetail.body.data.items as Array<{
+      id: string;
+    }>;
+    const notScheduled = await authed(
+      "post",
+      collectionPath(approvedOnly.id),
+      operator.cookie,
+    ).send(
+      collectionBody([
+        { itemId: approvedItems[0]!.id, actualGrams: 1000 },
+        { itemId: approvedItems[1]!.id, actualGrams: 1000 },
+      ]),
+    );
+    expect(notScheduled.status).toBe(409);
+    expect(notScheduled.body.error.code).toBe("REQUEST_NOT_COLLECTABLE");
+    expect((await dbRequest(approvedOnly.id))?.status).toBe("APPROVED");
+
+    const untouched = await dbRequest(id);
+    expect(untouched?.requestNumber).toBe(requestNumber);
+    expect(untouched?.items.map((item) => item.actualGrams)).toEqual([
+      null,
+      null,
+    ]);
+  });
+
+  it("records the first collection, stores the server final fee and notifies the customer", async () => {
+    const admin = await createUser("admin", {}, { name: "Admin S20 B" });
+    const customer = await createUser("customer", {}, { name: "Customer S20 B" });
+    const operator = await createUser("operator", {}, { name: "Operator S20 B" });
+    const { id, items } = await createScheduledRequest(
+      admin,
+      customer,
+      operator,
+      twoItemOverrides(),
+    );
+    const [first, second] = items;
+    const collectedDate = dhakaDateString();
+    const expectedFee =
+      expectedLineFee(2000, first!.unitPricePoishaPerKg) +
+      expectedLineFee(500, second!.unitPricePoishaPerKg);
+    const expectedNotes = "Two bags collected at the gate.";
+
+    const res = await authed(
+      "post",
+      collectionPath(id),
+      operator.cookie,
+    ).send(
+      collectionBody(
+        [
+          { itemId: first!.id, actualGrams: 2000 },
+          { itemId: second!.id, actualGrams: 500 },
+        ],
+        { notes: "  Two bags collected at the gate.  " },
+      ),
+    );
+    expect(res.status).toBe(200);
+    expect(res.headers["cache-control"]).toBe("no-store");
+    const data = res.body.data;
+    expect(data.status).toBe("COLLECTED");
+    expect(data.paymentStatus).toBe("UNPAID");
+    expect(data.finalFeePoisha).toBe(expectedFee);
+    expect(data.collection).toEqual({
+      proofImage: null,
+      notes: expectedNotes,
+      collectedAt: new Date(`${collectedDate}T12:00:00+06:00`).toISOString(),
+    });
+    expect(data.items[0]).toMatchObject({
+      id: first!.id,
+      actualGrams: 2000,
+      actualLineFeePoisha: expectedLineFee(2000, first!.unitPricePoishaPerKg),
+      unitPricePoishaPerKg: first!.unitPricePoishaPerKg,
+      estimatedGrams: 1500,
+    });
+    expect(data.items[1]).toMatchObject({
+      id: second!.id,
+      actualGrams: 500,
+      actualLineFeePoisha: expectedLineFee(500, second!.unitPricePoishaPerKg),
+    });
+    for (const item of data.items as Array<object>) {
+      expectKeys(item, ITEM_KEYS);
+    }
+    const lastTimeline = data.timeline.at(-1);
+    expect(lastTimeline).toMatchObject({
+      type: "COLLECTED",
+      byRole: "operator",
+    });
+    expect(lastTimeline.message).toContain("Collection recorded");
+    expect(lastTimeline.message).toContain(poishaLabel(expectedFee));
+
+    const stored = await dbRequest(id);
+    expect(stored?.status).toBe("COLLECTED");
+    expect(stored?.finalFeePoisha).toBe(expectedFee);
+    expect(stored?.collection?.collectedBy?.toString()).toBe(operator.userId);
+    expect(stored?.items.map((item) => item.actualGrams)).toEqual([2000, 500]);
+
+    const customerNotifications = await notificationsFor(customer.userId);
+    const collectedNotices = customerNotifications.filter(
+      (row) => row.type === "WASTE_COLLECTED",
+    );
+    expect(collectedNotices).toHaveLength(1);
+    expect(collectedNotices[0]?.link).toBe(`/dashboard/requests/${id}`);
+    expect(collectedNotices[0]?.body).toContain("collected");
+    expect(
+      (await notificationsFor(operator.userId)).filter(
+        (row) => row.type === "WASTE_COLLECTED",
+      ),
+    ).toHaveLength(0);
+
+    // The same stored actual weights and final fee are visible to the
+    // operator, customer and admin views.
+    const operatorView = await authed(
+      "get",
+      `/api/operator/requests/${id}`,
+      operator.cookie,
+    );
+    expect(operatorView.status).toBe(200);
+    expect(operatorView.body.data.status).toBe("COLLECTED");
+    expect(operatorView.body.data.finalFeePoisha).toBe(expectedFee);
+
+    const list = await authed(
+      "get",
+      "/api/operator/requests",
+      operator.cookie,
+    );
+    expect(list.body.data[0]).toMatchObject({
+      id,
+      status: "COLLECTED",
+      finalFeePoisha: expectedFee,
+    });
+
+    const customerView = await authed(
+      "get",
+      `/api/customer/requests/${id}`,
+      customer.cookie,
+    );
+    expect(customerView.status).toBe(200);
+    expect(customerView.body.data.status).toBe("COLLECTED");
+    expect(customerView.body.data.finalFeePoisha).toBe(expectedFee);
+    expect(customerView.body.data.collection.notes).toBe(expectedNotes);
+    expect(
+      customerView.body.data.items.map(
+        (item: { actualGrams: number }) => item.actualGrams,
+      ),
+    ).toEqual([2000, 500]);
+
+    const adminView = await authed(
+      "get",
+      `/api/admin/requests/${id}`,
+      admin.cookie,
+    );
+    expect(adminView.status).toBe(200);
+    expect(adminView.body.data.status).toBe("COLLECTED");
+    expect(adminView.body.data.finalFeePoisha).toBe(expectedFee);
+    expect(adminView.body.data.collection.notes).toBe(expectedNotes);
+  });
+
+  it("handles collection proof uploads with ownership, replacement, removal and retries", async () => {
+    const admin = await createUser("admin", {}, { name: "Admin S20 C" });
+    const customer = await createUser("customer", {}, { name: "Customer S20 C" });
+    const operator = await createUser("operator", {}, { name: "Operator S20 C" });
+    const operatorB = await createUser("operator", {}, { name: "Operator S20 C2" });
+    const { id, items } = await createScheduledRequest(
+      admin,
+      customer,
+      operator,
+      twoItemOverrides(),
+    );
+    const body = collectionBody(
+      items.map((item) => ({ itemId: item.id, actualGrams: 1000 })),
+    );
+
+    const foreignUpload = await insertProofUpload(operatorB);
+    const wrongPurpose = await insertProofUpload(operator, {
+      purpose: "profile",
+    });
+    const attachedElsewhere = await insertProofUpload(operator, {
+      attachedTo: {
+        kind: "collection-proof",
+        id: new ObjectId(),
+        at: new Date(),
+      },
+    });
+
+    const rejectedCases: Array<{
+      uploadId: string;
+      status: number;
+      code: string;
+    }> = [
+      { uploadId: foreignUpload._id.toString(), status: 404, code: "UPLOAD_NOT_FOUND" },
+      { uploadId: wrongPurpose._id.toString(), status: 404, code: "UPLOAD_NOT_FOUND" },
+      {
+        uploadId: attachedElsewhere._id.toString(),
+        status: 409,
+        code: "UPLOAD_ALREADY_ATTACHED",
+      },
+    ];
+    for (const testCase of rejectedCases) {
+      const res = await authed("post", collectionPath(id), operator.cookie).send(
+        { ...body, proofImageUploadId: testCase.uploadId },
+      );
+      expect(res.status).toBe(testCase.status);
+      expect(res.headers["cache-control"]).toBe("no-store");
+      expect(res.body.error.code).toBe(testCase.code);
+      expect(fieldErrors(res)).toEqual([
+        {
+          path: "proofImageUploadId",
+          message: expect.any(String),
+        },
+      ]);
+      expect((await dbRequest(id))?.status).toBe("SCHEDULED");
+    }
+    expect(
+      (await db.collection("uploads").findOne({ _id: foreignUpload._id }))
+        ?.attachedTo,
+    ).toBeNull();
+
+    const uploadA = await insertProofUpload(operator);
+    const first = await authed("post", collectionPath(id), operator.cookie).send(
+      { ...body, proofImageUploadId: uploadA._id.toString() },
+    );
+    expect(first.status).toBe(200);
+    expect(first.body.data.collection.proofImage).toEqual({
+      url: uploadA.url,
+      publicId: uploadA.publicId,
+    });
+    expect(JSON.stringify(first.body)).not.toContain("deleteUrl");
+    expect(JSON.stringify(first.body)).not.toContain(String(uploadA.deleteUrl));
+    let storedUpload = await db
+      .collection("uploads")
+      .findOne({ _id: uploadA._id });
+    expect(storedUpload?.attachedTo).toMatchObject({
+      kind: "collection-proof",
+      id: new ObjectId(id),
+    });
+    expect(storedUpload?.orphanedAt).toBeNull();
+
+    // Retrying with the upload already attached to this request is allowed.
+    const retrySameUpload = await authed(
+      "post",
+      collectionPath(id),
+      operator.cookie,
+    ).send({ ...body, proofImageUploadId: uploadA._id.toString() });
+    expect(retrySameUpload.status).toBe(200);
+    expect(retrySameUpload.body.data.collection.proofImage).toEqual({
+      url: uploadA.url,
+      publicId: uploadA.publicId,
+    });
+    expect(
+      (await db.collection("uploads").findOne({ _id: uploadA._id }))
+        ?.orphanedAt,
+    ).toBeNull();
+
+    // Replacing the proof attaches the new asset and orphans the old one.
+    const uploadC = await insertProofUpload(operator);
+    const replaced = await authed(
+      "post",
+      collectionPath(id),
+      operator.cookie,
+    ).send({ ...body, proofImageUploadId: uploadC._id.toString() });
+    expect(replaced.status).toBe(200);
+    expect(replaced.body.data.collection.proofImage).toEqual({
+      url: uploadC.url,
+      publicId: uploadC.publicId,
+    });
+    storedUpload = await db.collection("uploads").findOne({ _id: uploadA._id });
+    expect(storedUpload?.orphanedAt).toBeInstanceOf(Date);
+    expect(storedUpload?.attachedTo).toBeNull();
+    expect(
+      (await db.collection("uploads").findOne({ _id: uploadC._id }))?.attachedTo,
+    ).toMatchObject({ kind: "collection-proof", id: new ObjectId(id) });
+
+    // Omitting the upload id on correction keeps the current proof.
+    const kept = await authed("post", collectionPath(id), operator.cookie).send(
+      body,
+    );
+    expect(kept.status).toBe(200);
+    expect(kept.body.data.collection.proofImage).toEqual({
+      url: uploadC.url,
+      publicId: uploadC.publicId,
+    });
+
+    // Passing null removes the proof and orphans its asset.
+    const removed = await authed(
+      "post",
+      collectionPath(id),
+      operator.cookie,
+    ).send({ ...body, proofImageUploadId: null });
+    expect(removed.status).toBe(200);
+    expect(removed.body.data.collection.proofImage).toBeNull();
+    const storedC = await db.collection("uploads").findOne({ _id: uploadC._id });
+    expect(storedC?.orphanedAt).toBeInstanceOf(Date);
+    expect(storedC?.attachedTo).toBeNull();
+
+    // An orphaned upload can no longer be attached.
+    const orphanedReuse = await authed(
+      "post",
+      collectionPath(id),
+      operator.cookie,
+    ).send({ ...body, proofImageUploadId: uploadC._id.toString() });
+    expect(orphanedReuse.status).toBe(404);
+    expect(orphanedReuse.body.error.code).toBe("UPLOAD_NOT_FOUND");
+  });
+
+  it("allows corrections while COLLECTED, recomputes the fee and notifies once", async () => {
+    const admin = await createUser("admin", {}, { name: "Admin S20 D" });
+    const customer = await createUser("customer", {}, { name: "Customer S20 D" });
+    const operator = await createUser("operator", {}, { name: "Operator S20 D" });
+    const { id, items } = await createScheduledRequest(
+      admin,
+      customer,
+      operator,
+      twoItemOverrides(),
+    );
+    const [first, second] = items;
+    const proofUpload = await insertProofUpload(operator);
+
+    const initial = await authed(
+      "post",
+      collectionPath(id),
+      operator.cookie,
+    ).send(
+      collectionBody(
+        [
+          { itemId: first!.id, actualGrams: 1000 },
+          { itemId: second!.id, actualGrams: 1000 },
+        ],
+        { notes: "First pass", proofImageUploadId: proofUpload._id.toString() },
+      ),
+    );
+    expect(initial.status).toBe(200);
+    expect(initial.body.data.status).toBe("COLLECTED");
+
+    // Correction with half-up rounding weights and an earlier collection date;
+    // omitted notes and proof keep their saved values.
+    const correctedDate = pickupDate(-2);
+    const correctedFee =
+      expectedLineFee(300, first!.unitPricePoishaPerKg) +
+      expectedLineFee(2500, second!.unitPricePoishaPerKg);
+    const corrected = await authed(
+      "post",
+      collectionPath(id),
+      operator.cookie,
+    ).send(
+      collectionBody(
+        [
+          { itemId: first!.id, actualGrams: 300 },
+          { itemId: second!.id, actualGrams: 2500 },
+        ],
+        { collectedDate: correctedDate },
+      ),
+    );
+    expect(corrected.status).toBe(200);
+    const correctedData = corrected.body.data;
+    expect(correctedData.status).toBe("COLLECTED");
+    expect(correctedData.finalFeePoisha).toBe(correctedFee);
+    expect(correctedData.items[0].actualLineFeePoisha).toBe(
+      expectedLineFee(300, first!.unitPricePoishaPerKg),
+    );
+    expect(correctedData.items[1].actualLineFeePoisha).toBe(
+      expectedLineFee(2500, second!.unitPricePoishaPerKg),
+    );
+    expect(correctedData.collection).toEqual({
+      proofImage: { url: proofUpload.url, publicId: proofUpload.publicId },
+      notes: "First pass",
+      collectedAt: new Date(`${correctedDate}T12:00:00+06:00`).toISOString(),
+    });
+    const timeline = correctedData.timeline as Array<{
+      type: string;
+      byRole: string;
+      message: string;
+    }>;
+    expect(timeline.at(-1)?.type).toBe("COLLECTION_UPDATED");
+    expect(timeline.at(-1)?.byRole).toBe("operator");
+    expect(timeline.at(-1)?.message).toContain("Collection corrected");
+    expect(timeline.at(-1)?.message).toContain(poishaLabel(correctedFee));
+    expect(timeline.filter((entry) => entry.type === "COLLECTED")).toHaveLength(1);
+
+    const collectedNotices = (await notificationsFor(customer.userId)).filter(
+      (row) => row.type === "WASTE_COLLECTED",
+    );
+    expect(collectedNotices).toHaveLength(1);
+
+    // A second correction can clear notes and remove the proof.
+    const cleared = await authed(
+      "post",
+      collectionPath(id),
+      operator.cookie,
+    ).send(
+      collectionBody(
+        [
+          { itemId: first!.id, actualGrams: 300 },
+          { itemId: second!.id, actualGrams: 2500 },
+        ],
+        { notes: "   ", proofImageUploadId: null },
+      ),
+    );
+    expect(cleared.status).toBe(200);
+    expect(cleared.body.data.collection.notes).toBeNull();
+    expect(cleared.body.data.collection.proofImage).toBeNull();
+    expect(cleared.body.data.finalFeePoisha).toBe(correctedFee);
+    expect(
+      (
+        cleared.body.data.timeline as Array<{ type: string }>
+      ).filter((entry) => entry.type === "COLLECTION_UPDATED"),
+    ).toHaveLength(2);
+
+    const stored = await dbRequest(id);
+    expect(stored?.collection?.collectedBy?.toString()).toBe(operator.userId);
+    expect(stored?.status).toBe("COLLECTED");
+    expect(
+      (await notificationsFor(customer.userId)).filter(
+        (row) => row.type === "WASTE_COLLECTED",
+      ),
+    ).toHaveLength(1);
+    expect(
+      (await db.collection("uploads").findOne({ _id: proofUpload._id }))
+        ?.orphanedAt,
+    ).toBeInstanceOf(Date);
+  });
+
+  it("confirms the final fee, locks actual weights and fee, and notifies the customer", async () => {
+    const admin = await createUser("admin", {}, { name: "Admin S20 E" });
+    const customer = await createUser("customer", {}, { name: "Customer S20 E" });
+    const operator = await createUser("operator", {}, { name: "Operator S20 E" });
+    const { id, items } = await createScheduledRequest(
+      admin,
+      customer,
+      operator,
+      twoItemOverrides(),
+    );
+    const [first, second] = items;
+    const expectedFee =
+      expectedLineFee(300, first!.unitPricePoishaPerKg) +
+      expectedLineFee(500, second!.unitPricePoishaPerKg);
+    const feeLabel = poishaLabel(expectedFee);
+
+    const recorded = await authed(
+      "post",
+      collectionPath(id),
+      operator.cookie,
+    ).send(
+      collectionBody([
+        { itemId: first!.id, actualGrams: 300 },
+        { itemId: second!.id, actualGrams: 500 },
+      ]),
+    );
+    expect(recorded.status).toBe(200);
+
+    const confirmed = await authed(
+      "post",
+      confirmFeePath(id),
+      operator.cookie,
+    );
+    expect(confirmed.status).toBe(200);
+    expect(confirmed.headers["cache-control"]).toBe("no-store");
+    const data = confirmed.body.data;
+    expect(data.status).toBe("AWAITING_PAYMENT");
+    expect(data.paymentStatus).toBe("UNPAID");
+    expect(data.finalFeePoisha).toBe(expectedFee);
+    expect(data.paidAt).toBeNull();
+    const lastTimeline = data.timeline.at(-1);
+    expect(lastTimeline).toMatchObject({ type: "FEE_CONFIRMED", byRole: "operator" });
+    expect(lastTimeline.message).toContain("Final fee confirmed");
+    expect(lastTimeline.message).toContain(feeLabel);
+
+    const customerNotifications = await notificationsFor(customer.userId);
+    expect(
+      customerNotifications.filter((row) => row.type === "WASTE_COLLECTED"),
+    ).toHaveLength(1);
+    const feeNotices = customerNotifications.filter(
+      (row) => row.type === "FINAL_FEE_CONFIRMED",
+    );
+    expect(feeNotices).toHaveLength(1);
+    expect(feeNotices[0]?.link).toBe(`/dashboard/requests/${id}`);
+    expect(feeNotices[0]?.title).toBe("Final fee ready");
+    expect(feeNotices[0]?.body).toContain(feeLabel);
+    expect(
+      (await notificationsFor(operator.userId)).filter((row) =>
+        ["WASTE_COLLECTED", "FINAL_FEE_CONFIRMED"].includes(String(row.type)),
+      ),
+    ).toHaveLength(0);
+
+    const frozen = await dbRequest(id);
+    const frozenTimelineLength = frozen?.timeline.length;
+    expect(frozen?.status).toBe("AWAITING_PAYMENT");
+    expect(frozen?.finalFeePoisha).toBe(expectedFee);
+
+    // Actual weights and the final fee are immutable after confirmation.
+    const correction = await authed(
+      "post",
+      collectionPath(id),
+      operator.cookie,
+    ).send(
+      collectionBody([
+        { itemId: first!.id, actualGrams: 9000 },
+        { itemId: second!.id, actualGrams: 9000 },
+      ]),
+    );
+    expect(correction.status).toBe(409);
+    expect(correction.body.error.code).toBe("REQUEST_NOT_COLLECTABLE");
+
+    const reconfirm = await authed(
+      "post",
+      confirmFeePath(id),
+      operator.cookie,
+    );
+    expect(reconfirm.status).toBe(409);
+    expect(reconfirm.body.error.code).toBe("REQUEST_NOT_CONFIRMABLE");
+    expect(reconfirm.body.error.message).toContain("already confirmed");
+
+    const unchanged = await dbRequest(id);
+    expect(unchanged?.status).toBe("AWAITING_PAYMENT");
+    expect(unchanged?.finalFeePoisha).toBe(expectedFee);
+    expect(unchanged?.items.map((item) => item.actualGrams)).toEqual([300, 500]);
+    expect(unchanged?.timeline.length).toBe(frozenTimelineLength);
+    expect(await allNotifications().then((rows) => rows.length)).toBe(
+      // customer notices + the admin REQUEST_CREATED notice + operator's
+      // REQUEST_ASSIGNED notice
+      customerNotifications.length + 2,
+    );
+
+    // Customer and admin views show the confirmed fee and awaiting payment.
+    const customerView = await authed(
+      "get",
+      `/api/customer/requests/${id}`,
+      customer.cookie,
+    );
+    expect(customerView.body.data).toMatchObject({
+      status: "AWAITING_PAYMENT",
+      paymentStatus: "UNPAID",
+      finalFeePoisha: expectedFee,
+    });
+    expect(
+      customerView.body.data.timeline.some(
+        (entry: { type: string }) => entry.type === "FEE_CONFIRMED",
+      ),
+    ).toBe(true);
+
+    const adminView = await authed(
+      "get",
+      `/api/admin/requests/${id}`,
+      admin.cookie,
+    );
+    expect(adminView.body.data).toMatchObject({
+      status: "AWAITING_PAYMENT",
+      finalFeePoisha: expectedFee,
+    });
+
+    const list = await authed(
+      "get",
+      "/api/operator/requests",
+      operator.cookie,
+    );
+    expect(list.body.data[0]).toMatchObject({
+      id,
+      status: "AWAITING_PAYMENT",
+      finalFeePoisha: expectedFee,
+    });
+  });
+
+  it("rejects fee confirmation and collection in wrong states and rejects unknown confirm body fields", async () => {
+    const admin = await createUser("admin", {}, { name: "Admin S20 F" });
+    const customer = await createUser("customer", {}, { name: "Customer S20 F" });
+    const operator = await createUser("operator", {}, { name: "Operator S20 F" });
+    const operatorB = await createUser("operator", {}, { name: "Operator S20 F2" });
+    const { id, items } = await createScheduledRequest(
+      admin,
+      customer,
+      operator,
+      twoItemOverrides(),
+    );
+    const body = collectionBody(
+      items.map((item) => ({ itemId: item.id, actualGrams: 1000 })),
+    );
+
+    const nonCollectable = [
+      "REQUESTED",
+      "APPROVED",
+      "REJECTED",
+      "AWAITING_PAYMENT",
+      "PAID",
+      "COMPLETED",
+      "CANCELLED",
+    ];
+    for (const status of nonCollectable) {
+      await setRequestFields(id, { status });
+      const res = await authed(
+        "post",
+        collectionPath(id),
+        operator.cookie,
+      ).send(body);
+      expect(res.status, status).toBe(409);
+      expect(res.headers["cache-control"]).toBe("no-store");
+      expect(res.body.error.code, status).toBe("REQUEST_NOT_COLLECTABLE");
+      expect((await dbRequest(id))?.status, status).toBe(status);
+    }
+
+    for (const status of [
+      "REQUESTED",
+      "APPROVED",
+      "REJECTED",
+      "SCHEDULED",
+      "PAID",
+      "COMPLETED",
+      "CANCELLED",
+    ]) {
+      await setRequestFields(id, { status });
+      const res = await authed(
+        "post",
+        confirmFeePath(id),
+        operator.cookie,
+      );
+      expect(res.status, status).toBe(409);
+      expect(res.body.error.code, status).toBe("REQUEST_NOT_CONFIRMABLE");
+      expect((await dbRequest(id))?.status, status).toBe(status);
+    }
+
+    // AWAITING_PAYMENT reports that the fee was already confirmed.
+    await setRequestFields(id, { status: "AWAITING_PAYMENT", finalFeePoisha: 100 });
+    const already = await authed(
+      "post",
+      confirmFeePath(id),
+      operator.cookie,
+    );
+    expect(already.status).toBe(409);
+    expect(already.body.error.code).toBe("REQUEST_NOT_CONFIRMABLE");
+    expect(already.body.error.message).toContain("already confirmed");
+
+    // Unknown body fields on confirm are rejected and never overwrite the fee.
+    await setRequestFields(id, { status: "COLLECTED", finalFeePoisha: 100 });
+    const injected = await authed(
+      "post",
+      confirmFeePath(id),
+      operator.cookie,
+    ).send({ finalFeePoisha: 1 });
+    expectValidationError(injected, "", "finalFeePoisha");
+    for (const badBody of [{ total: 1 }, { status: "PAID" }, { amount: 1 }]) {
+      const res = await authed(
+        "post",
+        confirmFeePath(id),
+        operator.cookie,
+      ).send(badBody);
+      expect(res.status).toBe(422);
+      expect(res.body.error.code).toBe("VALIDATION_ERROR");
+    }
+    const afterInjected = await dbRequest(id);
+    expect(afterInjected?.status).toBe("COLLECTED");
+    expect(afterInjected?.finalFeePoisha).toBe(100);
+    expect(
+      (await allNotifications()).filter(
+        (row) => row.type === "FINAL_FEE_CONFIRMED",
+      ),
+    ).toHaveLength(0);
+
+    // Foreign, malformed and unknown requests return 404 for both actions.
+    await setRequestFields(id, { status: "COLLECTED" });
+    for (const path of [collectionPath(id), confirmFeePath(id)]) {
+      const asForeign = authed("post", path, operatorB.cookie);
+      if (path.endsWith("/collection")) asForeign.send(body);
+      const foreignRes = await asForeign;
+      expect(foreignRes.status).toBe(404);
+      expect(foreignRes.body.error.code).toBe("REQUEST_NOT_FOUND");
+    }
+    for (const badId of ["not-an-id", new ObjectId().toString()]) {
+      const collectRes = await authed(
+        "post",
+        collectionPath(badId),
+        operator.cookie,
+      ).send(body);
+      expect(collectRes.status).toBe(404);
+      expect(collectRes.body.error.code).toBe("REQUEST_NOT_FOUND");
+
+      const confirmRes = await authed(
+        "post",
+        confirmFeePath(badId),
+        operator.cookie,
+      );
+      expect(confirmRes.status).toBe(404);
+      expect(confirmRes.body.error.code).toBe("REQUEST_NOT_FOUND");
+    }
+    expect((await dbRequest(id))?.status).toBe("COLLECTED");
+  });
+
+  it("keeps stored weights and final fee consistent under concurrent collection and confirmation", async () => {
+    const admin = await createUser("admin", {}, { name: "Admin S20 G" });
+    const customer = await createUser("customer", {}, { name: "Customer S20 G" });
+    const operator = await createUser("operator", {}, { name: "Operator S20 G" });
+
+    // Race 1: two operators' simultaneous first collection saves (same
+    // operator account, two tabs) — only one may win.
+    const raceOne = await createScheduledRequest(
+      admin,
+      customer,
+      operator,
+      twoItemOverrides(),
+    );
+    const [r1First, r1Second] = raceOne.items;
+    const [resA, resB] = await Promise.all([
+      authed("post", collectionPath(raceOne.id), operator.cookie).send(
+        collectionBody([
+          { itemId: r1First!.id, actualGrams: 1000 },
+          { itemId: r1Second!.id, actualGrams: 1000 },
+        ]),
+      ),
+      authed("post", collectionPath(raceOne.id), operator.cookie).send(
+        collectionBody([
+          { itemId: r1First!.id, actualGrams: 2000 },
+          { itemId: r1Second!.id, actualGrams: 500 },
+        ]),
+      ),
+    ]);
+    const raceOneStatuses = [resA.status, resB.status].sort((a, b) => a - b);
+    expect(raceOneStatuses).toEqual([200, 409]);
+    const loserOne = resA.status === 200 ? resB : resA;
+    expect(loserOne.body.error.code).toBe("REQUEST_NOT_COLLECTABLE");
+
+    const raceOneStored = await dbRequest(raceOne.id);
+    const raceOneExpectedFee = raceOneStored!.items.reduce(
+      (total, item) =>
+        total +
+        expectedLineFee(item.actualGrams as number, item.unitPricePoishaPerKg),
+      0,
+    );
+    expect(raceOneStored?.status).toBe("COLLECTED");
+    expect(raceOneStored?.finalFeePoisha).toBe(raceOneExpectedFee);
+    expect(
+      raceOneStored?.timeline.filter((entry) => entry.type === "COLLECTED"),
+    ).toHaveLength(1);
+    expect(
+      (await notificationsFor(customer.userId)).filter(
+        (row) =>
+          row.type === "WASTE_COLLECTED" &&
+          row.link === `/dashboard/requests/${raceOne.id}`,
+      ),
+    ).toHaveLength(1);
+
+    // Race 2: a correction and a fee confirmation started together on a
+    // COLLECTED request — exactly one wins and stored totals stay consistent.
+    const raceTwo = await createScheduledRequest(
+      admin,
+      customer,
+      operator,
+      twoItemOverrides(),
+    );
+    const [r2First, r2Second] = raceTwo.items;
+    const recorded = await authed(
+      "post",
+      collectionPath(raceTwo.id),
+      operator.cookie,
+    ).send(
+      collectionBody([
+        { itemId: r2First!.id, actualGrams: 1000 },
+        { itemId: r2Second!.id, actualGrams: 1000 },
+      ]),
+    );
+    expect(recorded.status).toBe(200);
+
+    const [correctRes, confirmRes] = await Promise.all([
+      authed("post", collectionPath(raceTwo.id), operator.cookie).send(
+        collectionBody([
+          { itemId: r2First!.id, actualGrams: 2000 },
+          { itemId: r2Second!.id, actualGrams: 2000 },
+        ]),
+      ),
+      authed("post", confirmFeePath(raceTwo.id), operator.cookie),
+    ]);
+    expect([correctRes.status, confirmRes.status].sort((a, b) => a - b)).toEqual([
+      200, 409,
+    ]);
+    const storedTwo = await dbRequest(raceTwo.id);
+    const consistentFee = storedTwo!.items.reduce(
+      (total, item) =>
+        total +
+        expectedLineFee(item.actualGrams as number, item.unitPricePoishaPerKg),
+      0,
+    );
+    expect(storedTwo?.finalFeePoisha).toBe(consistentFee);
+    expect(
+      storedTwo?.timeline.filter((entry) => entry.type === "FEE_CONFIRMED"),
+    ).toHaveLength(storedTwo?.status === "AWAITING_PAYMENT" ? 1 : 0);
+
+    const feeNoticeCount = (
+      await notificationsFor(customer.userId)
+    ).filter(
+      (row) =>
+        row.type === "FINAL_FEE_CONFIRMED" &&
+        row.link === `/dashboard/requests/${raceTwo.id}`,
+    ).length;
+
+    if (confirmRes.status === 200) {
+      // Confirmation won: the correction was rejected and weights stayed put.
+      expect(correctRes.body.error.code).toBe("REQUEST_NOT_COLLECTABLE");
+      expect(storedTwo?.status).toBe("AWAITING_PAYMENT");
+      expect(storedTwo?.items.map((item) => item.actualGrams)).toEqual([
+        1000, 1000,
+      ]);
+      expect(storedTwo?.finalFeePoisha).toBe(
+        expectedLineFee(1000, r2First!.unitPricePoishaPerKg) +
+          expectedLineFee(1000, r2Second!.unitPricePoishaPerKg),
+      );
+      expect(feeNoticeCount).toBe(1);
+    } else {
+      // Correction won: confirmation lost its stale snapshot and the request
+      // remains COLLECTED with the corrected weights and no fee notice.
+      expect(confirmRes.body.error.code).toBe("REQUEST_NOT_CONFIRMABLE");
+      expect(storedTwo?.status).toBe("COLLECTED");
+      expect(storedTwo?.items.map((item) => item.actualGrams)).toEqual([
+        2000, 2000,
+      ]);
+      expect(storedTwo?.finalFeePoisha).toBe(
+        expectedLineFee(2000, r2First!.unitPricePoishaPerKg) +
+          expectedLineFee(2000, r2Second!.unitPricePoishaPerKg),
+      );
+      expect(feeNoticeCount).toBe(0);
+    }
+    expect(
+      (storedTwo?.timeline ?? []).filter((entry) => entry.type === "COLLECTED"),
+    ).toHaveLength(1);
+    expect(
+      (await db.collection("notifications").find({}).toArray()).filter(
+        (row) =>
+          row.type === "FINAL_FEE_CONFIRMED" && row.link.includes(raceTwo.id),
+      ),
+    ).toHaveLength(feeNoticeCount);
+  });
+
+  it("uses half-up rounding and the saved unit prices even after catalog prices change", async () => {
+    const admin = await createUser("admin", {}, { name: "Admin S20 H" });
+    const customer = await createUser("customer", {}, { name: "Customer S20 H" });
+    const operator = await createUser("operator", {}, { name: "Operator S20 H" });
+    const { id, items } = await createScheduledRequest(
+      admin,
+      customer,
+      operator,
+      twoItemOverrides(),
+    );
+    const [first, second] = items;
+    const savedPlasticPrice = first!.unitPricePoishaPerKg;
+    const savedPaperPrice = second!.unitPricePoishaPerKg;
+    expect(savedPlasticPrice).toBe(categories.plastic!.pricePerKgPoisha);
+    expect(savedPaperPrice).toBe(categories.paper!.pricePerKgPoisha);
+
+    // Admin changes current catalog prices after the request was submitted.
+    await db
+      .collection("wastecategories")
+      .updateOne({ slug: "plastic" }, { $set: { pricePerKgPoisha: 99_999 } });
+    await db
+      .collection("wastecategories")
+      .updateOne({ slug: "paper" }, { $set: { pricePerKgPoisha: 88_888 } });
+
+    // 3 g plastic at 2500 poisha/kg = 7.5 → 8 poisha (half-up);
+    // 5 g paper at 1200 poisha/kg = 6 poisha; total 14 poisha = ৳ 0.14.
+    const recorded = await authed(
+      "post",
+      collectionPath(id),
+      operator.cookie,
+    ).send(
+      collectionBody([
+        { itemId: first!.id, actualGrams: 3 },
+        { itemId: second!.id, actualGrams: 5 },
+      ]),
+    );
+    expect(recorded.status).toBe(200);
+    const data = recorded.body.data;
+    expect(data.finalFeePoisha).toBe(14);
+    expect(data.items[0]).toMatchObject({
+      actualGrams: 3,
+      actualLineFeePoisha: 8,
+      unitPricePoishaPerKg: savedPlasticPrice,
+    });
+    expect(data.items[1]).toMatchObject({
+      actualGrams: 5,
+      actualLineFeePoisha: 6,
+      unitPricePoishaPerKg: savedPaperPrice,
+    });
+    expect(data.timeline.at(-1).message).toContain("৳ 0.14");
+
+    const confirmed = await authed(
+      "post",
+      confirmFeePath(id),
+      operator.cookie,
+    );
+    expect(confirmed.status).toBe(200);
+    expect(confirmed.body.data.status).toBe("AWAITING_PAYMENT");
+    expect(confirmed.body.data.finalFeePoisha).toBe(14);
+
+    const customerView = await authed(
+      "get",
+      `/api/customer/requests/${id}`,
+      customer.cookie,
+    );
+    expect(customerView.body.data.finalFeePoisha).toBe(14);
+    expect(customerView.body.data.items[0].unitPricePoishaPerKg).toBe(
+      savedPlasticPrice,
+    );
+    expect(customerView.body.data.items[1].unitPricePoishaPerKg).toBe(
+      savedPaperPrice,
+    );
   });
 });

@@ -930,6 +930,7 @@ describe("request-lifecycle notification events", () => {
       ["PICKUP_SCHEDULED", [customer.id]],
       ["PICKUP_RESCHEDULED", [customer.id]],
       ["WASTE_COLLECTED", [customer.id]],
+      ["FINAL_FEE_CONFIRMED", [customer.id]],
       ["PAYMENT_COMPLETED", [customer.id]],
       ["RECYCLING_COMPLETED", [customer.id]],
       ["REQUEST_COMPLETED", [customer.id]],

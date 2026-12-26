@@ -369,6 +369,46 @@ export async function markUploadOrphaned(
   }
 }
 
+/**
+ * Marks the asset matching a saved image reference (publicId) orphaned.
+ * Used when a replaceable image is replaced or removed on a record that
+ * stores only `{ url, publicId }`. Best effort: logs only the reason/outcome.
+ */
+export async function markUploadOrphanedByPublicId(params: {
+  publicId: string;
+  ownerId: string;
+  purposes: UploadPurpose | UploadPurpose[];
+  reason: string;
+}): Promise<void> {
+  if (
+    !params.publicId ||
+    !OBJECT_ID_PATTERN.test(params.ownerId)
+  ) {
+    logger.warn({ reason: params.reason }, "Skipped orphaning upload by public id");
+    return;
+  }
+  try {
+    const result = await UploadModel.updateOne(
+      {
+        publicId: params.publicId,
+        owner: new Types.ObjectId(params.ownerId),
+        purpose: { $in: normalizePurposes(params.purposes) },
+        orphanedAt: null,
+      },
+      { $set: { orphanedAt: new Date(), attachedTo: null } },
+    );
+    logger.info(
+      { reason: params.reason, orphaned: result.modifiedCount === 1 },
+      "Marked replaced upload orphaned for manual cleanup",
+    );
+  } catch (error) {
+    logger.warn(
+      { reason: params.reason, errName: error instanceof Error ? error.name : typeof error },
+      "Could not mark replaced upload orphaned",
+    );
+  }
+}
+
 /** Public image reference stored on business records/snapshots. */
 export function toImageRef(record: Pick<UploadRecord, "url" | "publicId">): {
   url: string;
