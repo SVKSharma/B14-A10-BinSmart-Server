@@ -1,5 +1,6 @@
 import { ObjectId, type Db } from "mongodb";
 import request from "supertest";
+import { bearerFromSessionCookie } from "./helpers/auth.js";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { createApp, type CreateAppOptions } from "../src/app.js";
 import { resetAuthRuntime } from "../src/config/auth.js";
@@ -60,7 +61,8 @@ async function signUp(overrides: Record<string, unknown> = {}) {
   expect(res.status).toBe(200);
   const cookie = sessionCookie(res);
   expect(cookie).toContain("binsmart.session_token=");
-  return { email: String(body.email).toLowerCase(), userId: String(res.body.user?.id ?? ""), cookie };
+  const auth = await bearerFromSessionCookie(app, cookie);
+  return { email: String(body.email).toLowerCase(), userId: String(res.body.user?.id ?? ""), cookie: auth };
 }
 
 async function createUserWithRole(
@@ -83,7 +85,7 @@ function chat(
   let req = request(options.targetApp ?? app)
     .post("/api/ai/chat")
     .set("Accept", "application/json");
-  if (options.cookie) req = req.set("Cookie", options.cookie);
+  if (options.cookie) req = req.set("Authorization", options.cookie);
   return req.send(body as object);
 }
 

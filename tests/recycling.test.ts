@@ -1,5 +1,6 @@
 import { ObjectId, type Db } from "mongodb";
 import request from "supertest";
+import { bearerFromSessionCookie } from "./helpers/auth.js";
 import {
   afterAll,
   beforeAll,
@@ -78,16 +79,17 @@ async function createUser(role: Role = "customer"): Promise<TestUser> {
     .send({ name, email, password: TEST_PASSWORD, phone: "01712345678" });
   expect(res.status).toBe(200);
   const cookie = sessionCookie(res);
+  const auth = await bearerFromSessionCookie(app, cookie);
   const userId = String(res.body.user.id);
   if (role !== "customer") {
     await db.collection("user").updateOne({ _id: new ObjectId(userId) }, { $set: { role } });
   }
-  return { cookie, userId, email, name, role };
+  return { cookie: auth, userId, email, name, role };
 }
 
 function authed(method: "get" | "post" | "put", path: string, cookie?: string) {
   const req = request(app)[method](path);
-  if (cookie) req.set("Cookie", cookie);
+  if (cookie) req.set("Authorization", cookie);
   return req;
 }
 

@@ -137,6 +137,21 @@ meRouter.post(
       const body = changePasswordSchema.parse(req.body);
       const authContext = getAuthContext(req);
 
+      // Better Auth's credential update authenticates with the session cookie
+      // forwarded by the same-origin browser. Require that session to belong
+      // to the Bearer-verified user so a mismatched cookie can never change
+      // another account's password.
+      const cookieSession = await getAuth().api.getSession({
+        headers: fromNodeHeaders(req.headers),
+      });
+      if (!cookieSession?.user?.id || cookieSession.user.id !== authContext.userId) {
+        throw new AppError(
+          401,
+          "UNAUTHENTICATED",
+          "Your session has expired. Please sign in again.",
+        );
+      }
+
       const result = await getAuth().api.changePassword({
         headers: fromNodeHeaders(req.headers),
         body: {

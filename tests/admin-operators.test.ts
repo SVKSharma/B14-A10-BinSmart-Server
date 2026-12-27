@@ -1,4 +1,5 @@
 import request from "supertest";
+import { bearerFromSessionCookie } from "./helpers/auth.js";
 import { ObjectId, type Db } from "mongodb";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { createApp } from "../src/app.js";
@@ -56,13 +57,14 @@ async function createUser(role: Role = "admin", overrides: Record<string, unknow
   expect(res.status).toBe(200);
   const cookie = sessionCookie(res);
   expect(cookie).toContain("binsmart.session_token=");
+  const auth = await bearerFromSessionCookie(app, cookie);
   const userId = String(res.body.user.id);
   if (role !== "customer") {
     await db
       .collection("user")
       .updateOne({ _id: new ObjectId(userId) }, { $set: { role } });
   }
-  return { cookie, userId, email };
+  return { cookie: auth, userId, email };
 }
 
 function signIn(email: string, password: string) {
@@ -78,7 +80,7 @@ function authed(
   cookie?: string,
 ) {
   const req = request(app)[method](path);
-  if (cookie) req.set("Cookie", cookie);
+  if (cookie) req.set("Authorization", cookie);
   return req;
 }
 
@@ -437,8 +439,9 @@ describe("POST /api/admin/operators", () => {
     // change it before any other protected endpoint responds.
     const login = await signIn("nusrat.jahan@example.com", TEMP_PASSWORD);
     expect(login.status).toBe(200);
-    const operatorCookie = sessionCookie(login);
-    expect(operatorCookie).toContain("binsmart.session_token=");
+    const operatorSession = sessionCookie(login);
+    expect(operatorSession).toContain("binsmart.session_token=");
+    const operatorCookie = await bearerFromSessionCookie(app, operatorSession);
 
     const me = await authed("get", "/api/me", operatorCookie);
     expect(me.status).toBe(200);
@@ -1210,7 +1213,7 @@ describe("operator deactivate and activate", () => {
 
     const login = await signIn(operator.email, TEMP_PASSWORD);
     expect(login.status).toBe(200);
-    const operatorCookie = sessionCookie(login);
+    const operatorCookie = await bearerFromSessionCookie(app, sessionCookie(login));
     expect(
       await db.collection("session").countDocuments({ userId: new ObjectId(id) }),
     ).toBe(1);

@@ -57,6 +57,26 @@ function toObjectId(id: string): ObjectId | null {
   }
 }
 
+/**
+ * True when the Better Auth session referenced by a JWT is still present and
+ * unexpired. Ties stateless access tokens to session revocation (sign-out,
+ * password change, operator deactivation) without re-reading cookies.
+ */
+export async function hasActiveSession(
+  db: Db,
+  sessionId: string,
+  userId: string,
+): Promise<boolean> {
+  const sid = toObjectId(sessionId);
+  const uid = toObjectId(userId);
+  if (!sid || !uid) return false;
+  const session = await db.collection("session").findOne(
+    { _id: sid, userId: uid, expiresAt: { $gt: new Date() } },
+    { projection: { _id: 1 } },
+  );
+  return session !== null;
+}
+
 export async function findAuthUserById(
   db: Db,
   id: string,

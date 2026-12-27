@@ -1,5 +1,6 @@
 import { ObjectId, type Db } from "mongodb";
 import request from "supertest";
+import { bearerFromSessionCookie } from "./helpers/auth.js";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { createApp } from "../src/app.js";
 import { getAuth, resetAuthRuntime } from "../src/config/auth.js";
@@ -109,7 +110,8 @@ async function createUserWithRole(
       .collection("user")
       .updateOne({ _id: new ObjectId(created.userId) }, { $set: { role } });
   }
-  return { ...created, cookie };
+  const auth = await bearerFromSessionCookie(app, cookie);
+  return { ...created, cookie: auth };
 }
 
 async function createGoogleStyleCustomer() {
@@ -142,7 +144,8 @@ async function createGoogleStyleCustomer() {
     .set("Origin", ORIGIN)
     .send({ email, password: googleStylePassword });
   expect(login.status).toBe(200);
-  return { cookie: sessionCookie(login), userId: userId.toString(), email };
+  const auth = await bearerFromSessionCookie(app, sessionCookie(login));
+  return { cookie: auth, userId: userId.toString(), email };
 }
 
 function uploadRequest(
@@ -156,7 +159,7 @@ function uploadRequest(
   } = {},
 ) {
   let req = request(app).post("/api/uploads").set("Accept", "application/json");
-  if (options.cookie) req = req.set("Cookie", options.cookie);
+  if (options.cookie) req = req.set("Authorization", options.cookie);
   if (purpose !== undefined) req = req.field("purpose", purpose);
   if (buffer) {
     req = req.attach(options.field ?? "image", buffer, {
@@ -397,7 +400,7 @@ describe("POST /api/uploads validation", () => {
 
     const extraField = await request(app)
       .post("/api/uploads")
-      .set("Cookie", cookie)
+      .set("Authorization", cookie)
       .field("purpose", "waste")
       .field("owner", "someone-else")
       .attach("image", IMAGE_BUFFERS.png(), { filename: "a.png", contentType: "image/png" });
@@ -420,7 +423,7 @@ describe("POST /api/uploads validation", () => {
 
     const twoFiles = await request(app)
       .post("/api/uploads")
-      .set("Cookie", cookie)
+      .set("Authorization", cookie)
       .field("purpose", "waste")
       .attach("image", IMAGE_BUFFERS.png(), { filename: "a.png", contentType: "image/png" })
       .attach("image", IMAGE_BUFFERS.png(), { filename: "b.png", contentType: "image/png" });

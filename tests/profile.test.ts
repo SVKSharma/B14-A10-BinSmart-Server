@@ -1,4 +1,5 @@
 import request from "supertest";
+import { bearerFromSessionCookie } from "./helpers/auth.js";
 import { ObjectId, type Db } from "mongodb";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { createApp } from "../src/app.js";
@@ -54,6 +55,7 @@ async function createUser(
   expect(res.status).toBe(200);
   const cookie = sessionCookie(res);
   expect(cookie).toContain("binsmart.session_token=");
+  const auth = await bearerFromSessionCookie(app, cookie);
   const userId = String(res.body.user.id);
   if (role !== "customer") {
     await db
@@ -62,7 +64,7 @@ async function createUser(
   }
   return {
     res,
-    cookie,
+    cookie: auth,
     userId,
     email: String(body.email).toLowerCase(),
     phone: String(body.phone),
@@ -76,13 +78,13 @@ function getUser(email: string) {
 
 function getMe(cookie?: string) {
   const req = request(app).get("/api/me");
-  if (cookie) req.set("Cookie", cookie);
+  if (cookie) req.set("Authorization", cookie);
   return req;
 }
 
 function patchMe(body: unknown, cookie?: string) {
   const req = request(app).patch("/api/me");
-  if (cookie) req.set("Cookie", cookie);
+  if (cookie) req.set("Authorization", cookie);
   return req.send(body as object);
 }
 

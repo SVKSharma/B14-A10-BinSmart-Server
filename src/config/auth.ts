@@ -2,6 +2,7 @@ import { APIError, betterAuth } from "better-auth";
 import { mongodbAdapter } from "better-auth/adapters/mongodb";
 import { createAuthMiddleware, isAPIError } from "better-auth/api";
 import type { BetterAuthPlugin } from "better-auth";
+import { jwt } from "better-auth/plugins/jwt";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { Db } from "mongodb";
 import { toNodeHandler } from "better-auth/node";
@@ -87,7 +88,25 @@ export function createAuth(db: Db) {
     secret: env.betterAuthSecret,
     trustedOrigins: [env.clientUrl],
     database: mongodbAdapter(db),
-    plugins: [signupAndPasswordPolicy()],
+    plugins: [
+      signupAndPasswordPolicy(),
+      jwt({
+        jwks: {
+          keyPairConfig: { alg: "EdDSA" },
+          // Rotate weekly; old keys stay in the JWKS grace period so tokens
+          // signed just before rotation still verify.
+          rotationInterval: 60 * 60 * 24 * 7,
+        },
+        jwt: {
+          issuer: env.jwtIssuer,
+          audience: env.jwtAudience,
+          expirationTime: "15m",
+          // Never copy profile/role fields into the token: only the subject
+          // (user id) and the session id used for revocation checks.
+          definePayload: ({ session }) => ({ sid: session.id }),
+        },
+      }),
+    ],
     emailAndPassword: {
       enabled: true,
       minPasswordLength: 8,

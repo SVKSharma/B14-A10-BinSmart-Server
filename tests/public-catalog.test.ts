@@ -290,6 +290,7 @@ describe("GET /api/public/categories", () => {
     const publicRes = await request(app)
       .get("/api/public/categories")
       .set("Cookie", "binsmart.session_token=not-a-real-session")
+      .set("Authorization", "Bearer not-a-real-jwt")
       .set("Authorization", "Bearer not-a-real-token");
     expect(publicRes.status).toBe(200);
     expect(publicRes.body.data).toHaveLength(6);

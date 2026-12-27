@@ -1,4 +1,5 @@
 import express from "express";
+import { SignJWT } from "jose";
 import { ObjectId, type Db } from "mongodb";
 import request from "supertest";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
@@ -12,6 +13,7 @@ import {
   requireRole,
 } from "../src/middleware/auth.js";
 import { errorHandler } from "../src/middleware/error-handler.js";
+import { bearerFromSessionCookie } from "./helpers/auth.js";
 
 const ORIGIN = env.clientUrl;
 const app = createApp({ rateLimit: { limit: 10_000, windowMs: 60_000 } });
@@ -101,7 +103,8 @@ async function createCustomer(overrides: SignupOverrides = {}) {
   expect(res.status).toBe(200);
   const cookie = sessionCookie(res);
   expect(cookie).toContain("binsmart.session_token=");
-  return { res, email, cookie, userId: String(res.body.user.id) };
+  const auth = await bearerFromSessionCookie(app, cookie);
+  return { res, email, cookie, auth, userId: String(res.body.user.id) };
 }
 
 async function signIn(email: string, password: string) {
@@ -111,16 +114,27 @@ async function signIn(email: string, password: string) {
     .send({ email, password });
 }
 
-function getMe(cookie?: string) {
+function getMe(auth?: string) {
   const req = request(app).get("/api/me");
-  if (cookie) req.set("Cookie", cookie);
+  if (auth) req.set("Authorization", auth);
   return req;
 }
 
-function guardGet(path: string, cookie?: string) {
+function guardGet(path: string, auth?: string) {
   const req = request(guardApp).get(path);
-  if (cookie) req.set("Cookie", cookie);
+  if (auth) req.set("Authorization", auth);
   return req;
+}
+
+/** Mints a JWT with the server's own signing key for negative/claim tests. */
+async function signTestJwt(payload: Record<string, unknown>): Promise<string> {
+  const api = getAuth().api as unknown as {
+    signJWT: (input: {
+      body: { payload: Record<string, unknown> };
+    }) => Promise<{ token: string }>;
+  };
+  const result = await api.signJWT({ body: { payload } });
+  return result.token;
 }
 
 async function createGoogleStyleUser(email: string, name = "Google User") {
@@ -226,7 +240,12 @@ describe("email/password signup", () => {
     expect(String(accountDoc?.password).length).toBeGreaterThan(20);
 
     const cookie = sessionCookie(res);
-    const me = await getMe(cookie);
+    const auth = await bearerFromSessionCookie(app, cookie);
+    // A raw session cookie is not accepted on business endpoints anymore.
+    const cookieOnly = await request(app).get("/api/me").set("Cookie", cookie);
+    expect(cookieOnly.status).toBe(401);
+    expect(cookieOnly.body.error.code).toBe("UNAUTHENTICATED");
+    const me = await getMe(auth);
     expect(me.status).toBe(200);
     expect(me.headers["cache-control"]).toBe("no-store");
     expect(me.body).toEqual({
@@ -324,8 +343,10 @@ describe("sign-in, sign-out and Google configuration", () => {
     expect(ok.status).toBe(200);
     const cookie = sessionCookie(ok);
     expect(cookie).toContain("binsmart.session_token=");
+    const auth = await bearerFromSessionCookie(app, cookie);
+    expect(auth.startsWith("Bearer ")).toBe(true);
 
-    const me = await getMe(cookie);
+    const me = await getMe(auth);
     expect(me.status).toBe(200);
     expect(me.body.data.role).toBe("customer");
 
@@ -337,8 +358,14 @@ describe("sign-in, sign-out and Google configuration", () => {
     expect(signOut.status).toBe(200);
     expect(signOut.body).toEqual({ success: true });
 
-    const afterSignOut = await getMe(cookie);
+    // Sign-out revokes the Better Auth session, so both the old cookie and
+    // the JWT bound to that session are rejected immediately.
+    const afterSignOut = await getMe(auth);
     expect(afterSignOut.status).toBe(401);
+    const tokenAfterSignOut = await request(app)
+      .get("/api/auth/token")
+      .set("Cookie", cookie);
+    expect(tokenAfterSignOut.status).toBe(401);
     const sessionLookup = await request(app)
       .get("/api/auth/get-session")
       .set("Cookie", cookie);
@@ -418,7 +445,7 @@ describe("sign-in, sign-out and Google configuration", () => {
 
 describe("profile update endpoint protections", () => {
   it("normalizes name updates but rejects role and disabledAt changes", async () => {
-    const { cookie, email } = await createCustomer();
+    const { cookie, auth, email } = await createCustomer();
 
     const roleAttempt = await request(app)
       .post("/api/auth/update-user")
@@ -449,48 +476,49 @@ describe("profile update endpoint protections", () => {
 
     userDoc = await db.collection("user").findOne({ email });
     expect(userDoc?.name).toBe("Updated Name");
-    const me = await getMe(cookie);
+    const me = await getMe(auth);
     expect(me.body.data.name).toBe("Updated Name");
   });
 });
 
 describe("role, status and ownership guards", () => {
   it("reads the role from the database on every request and enforces role gates", async () => {
-    const { cookie, email } = await createCustomer({ email: "roles@example.com" });
+    const { cookie, auth, email } = await createCustomer({ email: "roles@example.com" });
 
     expect((await guardGet("/guard/auth")).status).toBe(401);
-    expect((await guardGet("/guard/auth", cookie)).status).toBe(200);
-    expect((await guardGet("/guard/operator", cookie)).status).toBe(403);
-    expect((await guardGet("/guard/admin", cookie)).status).toBe(403);
-    expect((await guardGet("/guard/customer-action", cookie)).status).toBe(200);
+    expect((await guardGet("/guard/auth", cookie)).status).toBe(401);
+    expect((await guardGet("/guard/auth", auth)).status).toBe(200);
+    expect((await guardGet("/guard/operator", auth)).status).toBe(403);
+    expect((await guardGet("/guard/admin", auth)).status).toBe(403);
+    expect((await guardGet("/guard/customer-action", auth)).status).toBe(200);
 
     await db.collection("user").updateOne({ email }, { $set: { role: "admin" } });
 
-    const meAsAdmin = await getMe(cookie);
+    const meAsAdmin = await getMe(auth);
     expect(meAsAdmin.status).toBe(200);
     expect(meAsAdmin.body.data.role).toBe("admin");
-    expect((await guardGet("/guard/admin", cookie)).status).toBe(200);
-    expect((await guardGet("/guard/operator", cookie)).status).toBe(403);
-    expect((await guardGet("/guard/customer-action", cookie)).status).toBe(403);
+    expect((await guardGet("/guard/admin", auth)).status).toBe(200);
+    expect((await guardGet("/guard/operator", auth)).status).toBe(403);
+    expect((await guardGet("/guard/customer-action", auth)).status).toBe(403);
 
     await db.collection("user").updateOne({ email }, { $set: { role: "operator" } });
 
-    expect((await guardGet("/guard/operator", cookie)).status).toBe(200);
-    expect((await guardGet("/guard/admin", cookie)).status).toBe(403);
-    expect((await getMe(cookie)).body.data.role).toBe("operator");
+    expect((await guardGet("/guard/operator", auth)).status).toBe(200);
+    expect((await guardGet("/guard/admin", auth)).status).toBe(403);
+    expect((await getMe(auth)).body.data.role).toBe("operator");
 
     await db.collection("user").updateOne({ email }, { $set: { role: "superadmin" } });
 
-    const invalidRoleMe = await getMe(cookie);
+    const invalidRoleMe = await getMe(auth);
     expect(invalidRoleMe.status).toBe(403);
     expect(invalidRoleMe.body.error.code).toBe("FORBIDDEN");
-    const invalidRoleGuard = await guardGet("/guard/auth", cookie);
+    const invalidRoleGuard = await guardGet("/guard/auth", auth);
     expect(invalidRoleGuard.status).toBe(403);
     expect(invalidRoleGuard.body.error.code).toBe("FORBIDDEN");
   });
 
   it("rejects disabled accounts on existing sessions and blocks new sign-ins", async () => {
-    const { cookie, email, res } = await createCustomer({
+    const { auth, email, res } = await createCustomer({
       email: "disabled@example.com",
     });
     const userId = res.body.user.id;
@@ -499,13 +527,13 @@ describe("role, status and ownership guards", () => {
       .collection("user")
       .updateOne({ _id: new ObjectId(String(userId)) }, { $set: { disabledAt: new Date() } });
 
-    const me = await getMe(cookie);
+    const me = await getMe(auth);
     expect(me.status).toBe(403);
     expect(me.body.error).toEqual({
       code: "ACCOUNT_DISABLED",
       message: "This account has been disabled.",
     });
-    const guard = await guardGet("/guard/auth", cookie);
+    const guard = await guardGet("/guard/auth", auth);
     expect(guard.status).toBe(403);
     expect(guard.body.error.code).toBe("ACCOUNT_DISABLED");
 
@@ -521,13 +549,23 @@ describe("role, status and ownership guards", () => {
 
     const restored = await signIn(email, "Secret123");
     expect(restored.status).toBe(200);
-    expect((await getMe(sessionCookie(restored))).status).toBe(200);
+    const restoredAuth = await bearerFromSessionCookie(app, sessionCookie(restored));
+    expect((await getMe(restoredAuth)).status).toBe(200);
+    // The token minted before disabling is still bound to a session created
+    // before the disable, so it works again only if that session survived —
+    // here the original session is active once the account is restored.
+    expect((await getMe(auth)).status).toBe(200);
   });
 });
 
 describe("forced password change", () => {
   it("blocks an operator with mustChangePassword until the password is changed through the wrapper", async () => {
-    const { cookie: originalCookie, email, userId } = await createCustomer({
+    const {
+      cookie: originalCookie,
+      auth: originalAuth,
+      email,
+      userId,
+    } = await createCustomer({
       email: "operator@example.com",
       password: "TempPass1",
     });
@@ -536,14 +574,14 @@ describe("forced password change", () => {
       { $set: { role: "operator", mustChangePassword: true } },
     );
 
-    const meBefore = await getMe(originalCookie);
+    const meBefore = await getMe(originalAuth);
     expect(meBefore.status).toBe(200);
     expect(meBefore.body.data).toMatchObject({
       role: "operator",
       mustChangePassword: true,
     });
 
-    const blocked = await guardGet("/guard/operator", originalCookie);
+    const blocked = await guardGet("/guard/operator", originalAuth);
     expect(blocked.status).toBe(403);
     expect(blocked.body.error).toEqual({
       code: "PASSWORD_CHANGE_REQUIRED",
@@ -553,7 +591,7 @@ describe("forced password change", () => {
     const blockedComplete = await request(app)
       .post("/api/me/complete-profile")
       .set("Origin", ORIGIN)
-      .set("Cookie", originalCookie)
+      .set("Authorization", originalAuth)
       .send({ phone: "01912345678" });
     expect(blockedComplete.status).toBe(403);
     expect(blockedComplete.body.error.code).toBe("PASSWORD_CHANGE_REQUIRED");
@@ -567,6 +605,7 @@ describe("forced password change", () => {
     const wrongCurrent = await request(app)
       .post("/api/me/change-password")
       .set("Origin", ORIGIN)
+      .set("Authorization", originalAuth)
       .set("Cookie", originalCookie)
       .send({ currentPassword: "WrongPass1", newPassword: "NewPass123" });
     expect(wrongCurrent.status).toBe(400);
@@ -578,6 +617,7 @@ describe("forced password change", () => {
     const weakNew = await request(app)
       .post("/api/me/change-password")
       .set("Origin", ORIGIN)
+      .set("Authorization", originalAuth)
       .set("Cookie", originalCookie)
       .send({ currentPassword: "TempPass1", newPassword: "abcdefgh" });
     expect(weakNew.status).toBe(422);
@@ -595,6 +635,7 @@ describe("forced password change", () => {
     const changed = await request(app)
       .post("/api/me/change-password")
       .set("Origin", ORIGIN)
+      .set("Authorization", originalAuth)
       .set("Cookie", originalCookie)
       .send({ currentPassword: "TempPass1", newPassword: "NewPass123" });
 
@@ -610,9 +651,11 @@ describe("forced password change", () => {
     const docAfter = await db.collection("user").findOne({ email });
     expect(docAfter?.mustChangePassword).toBe(false);
 
-    expect((await getMe(originalCookie)).status).toBe(401);
-    expect((await getMe(newCookie)).status).toBe(200);
-    const allowed = await guardGet("/guard/operator", newCookie);
+    // The old session was revoked: its JWT and its cookie both stop working.
+    expect((await getMe(originalAuth)).status).toBe(401);
+    const newAuth = await bearerFromSessionCookie(app, newCookie);
+    expect((await getMe(newAuth)).status).toBe(200);
+    const allowed = await guardGet("/guard/operator", newAuth);
     expect(allowed.status).toBe(200);
     expect(allowed.body.data.role).toBe("operator");
 
@@ -665,8 +708,9 @@ describe("Google onboarding gate", () => {
     const login = await signIn("google.user@example.com", "GooglePass1");
     expect(login.status).toBe(200);
     const cookie = sessionCookie(login);
+    const auth = await bearerFromSessionCookie(app, cookie);
 
-    const me = await getMe(cookie);
+    const me = await getMe(auth);
     expect(me.status).toBe(200);
     expect(me.body.data).toEqual({
       id: userId,
@@ -679,9 +723,9 @@ describe("Google onboarding gate", () => {
       mustChangePassword: false,
     });
 
-    expect((await guardGet("/guard/auth", cookie)).status).toBe(200);
-    expect((await guardGet("/guard/operator", cookie)).status).toBe(403);
-    const blocked = await guardGet("/guard/customer-action", cookie);
+    expect((await guardGet("/guard/auth", auth)).status).toBe(200);
+    expect((await guardGet("/guard/operator", auth)).status).toBe(403);
+    const blocked = await guardGet("/guard/customer-action", auth);
     expect(blocked.status).toBe(403);
     expect(blocked.body.error).toEqual({
       code: "PROFILE_INCOMPLETE",
@@ -691,7 +735,7 @@ describe("Google onboarding gate", () => {
     const invalidPhone = await request(app)
       .post("/api/me/complete-profile")
       .set("Origin", ORIGIN)
-      .set("Cookie", cookie)
+      .set("Authorization", auth)
       .send({ phone: "12345" });
     expect(invalidPhone.status).toBe(422);
     expect(invalidPhone.body.error.code).toBe("VALIDATION_ERROR");
@@ -700,7 +744,7 @@ describe("Google onboarding gate", () => {
     const privilegeAttempt = await request(app)
       .post("/api/me/complete-profile")
       .set("Origin", ORIGIN)
-      .set("Cookie", cookie)
+      .set("Authorization", auth)
       .send({ phone: "01712345678", role: "admin" });
     expect(privilegeAttempt.status).toBe(422);
     expect(privilegeAttempt.body.error.code).toBe("VALIDATION_ERROR");
@@ -719,7 +763,7 @@ describe("Google onboarding gate", () => {
     const completed = await request(app)
       .post("/api/me/complete-profile")
       .set("Origin", ORIGIN)
-      .set("Cookie", cookie)
+      .set("Authorization", auth)
       .send({ phone: "+880 1812-345678", name: "  Google   User  " });
     expect(completed.status).toBe(200);
     expect(completed.body.data).toMatchObject({
@@ -732,7 +776,7 @@ describe("Google onboarding gate", () => {
       mustChangePassword: false,
     });
 
-    const afterComplete = await guardGet("/guard/customer-action", cookie);
+    const afterComplete = await guardGet("/guard/customer-action", auth);
     expect(afterComplete.status).toBe(200);
     expect(afterComplete.body.data.allowed).toBe(true);
 
@@ -742,5 +786,184 @@ describe("Google onboarding gate", () => {
       phone: "01812345678",
       role: "customer",
     });
+  });
+});
+
+function decodeJwtPayload(token: string): Record<string, unknown> {
+  const part = token.split(".")[1] ?? "";
+  const json = Buffer.from(part, "base64url").toString("utf8");
+  return JSON.parse(json) as Record<string, unknown>;
+}
+
+function rawBearerToken(authorization: string): string {
+  return authorization.replace(/^Bearer\s+/i, "");
+}
+
+describe("JWT access tokens and Bearer-only business routes (Section 30)", () => {
+  it("issues a 15-minute access JWT from the session cookie with issuer/audience and no profile claims", async () => {
+    const { cookie, userId } = await createCustomer({ email: "jwt-claims@example.com" });
+
+    const anonymous = await request(app).get("/api/auth/token");
+    expect(anonymous.status).toBe(401);
+
+    const issued = await request(app).get("/api/auth/token").set("Cookie", cookie);
+    expect(issued.status).toBe(200);
+    expect(typeof issued.body.token).toBe("string");
+    const token = String(issued.body.token);
+    expect(token.split(".")).toHaveLength(3);
+
+    const payload = decodeJwtPayload(token);
+    expect(payload.sub).toBe(userId);
+    expect(typeof payload.sid).toBe("string");
+    expect(payload.iss).toBe(env.jwtIssuer);
+    expect(payload.aud).toBe(env.jwtAudience);
+    expect(Number(payload.exp) - Number(payload.iat)).toBe(15 * 60);
+    for (const forbidden of ["role", "email", "name", "phone", "mustChangePassword", "disabledAt"]) {
+      expect(payload).not.toHaveProperty(forbidden);
+    }
+
+    // The session id in the token matches the Better Auth session record.
+    const session = await db
+      .collection("session")
+      .findOne({ _id: new ObjectId(String(payload.sid)) });
+    expect(session).not.toBeNull();
+    expect(String(session?.userId)).toBe(userId);
+  });
+
+  it("publishes a public JWKS with the EdDSA signing key and no private material", async () => {
+    const { cookie } = await createCustomer({ email: "jwt-jwks@example.com" });
+    await request(app).get("/api/auth/token").set("Cookie", cookie);
+
+    const res = await request(app).get("/api/auth/jwks");
+    expect(res.status).toBe(200);
+    expect(Array.isArray(res.body.keys)).toBe(true);
+    expect(res.body.keys.length).toBeGreaterThan(0);
+    for (const key of res.body.keys as Array<Record<string, unknown>>) {
+      expect(key.alg).toBe("EdDSA");
+      expect(key.kty).toBe("OKP");
+      expect(typeof key.kid).toBe("string");
+      expect(typeof key.x).toBe("string");
+      expect(key).not.toHaveProperty("d");
+      expect(JSON.stringify(key)).not.toMatch(/private/i);
+    }
+  });
+
+  it("rejects cookie-only, malformed, wrong-algorithm and badly formatted Authorization headers", async () => {
+    const { cookie, auth, userId } = await createCustomer({ email: "jwt-reject@example.com" });
+    const validToken = rawBearerToken(auth);
+    const payload = decodeJwtPayload(validToken);
+    const sessionId = String(payload.sid);
+
+    const cookieOnly = await getMe();
+    expect(cookieOnly.status).toBe(401);
+    const withCookie = await request(app).get("/api/me").set("Cookie", cookie);
+    expect(withCookie.status).toBe(401);
+    expect(withCookie.body.error.code).toBe("UNAUTHENTICATED");
+    expect(withCookie.headers["www-authenticate"]).toContain("Bearer");
+
+    for (const header of [
+      "Basic abc",
+      "Token something",
+      `Bearer ${validToken} extra`,
+      "Bearer",
+      "Bearer not-a-jwt",
+      `Bearer ${validToken.slice(0, -3)}abc`,
+    ]) {
+      const res = await request(app).get("/api/me").set("Authorization", header);
+      expect(res.status).toBe(401);
+    }
+
+    // Algorithm-confusion token signed with HMAC (not the allowed EdDSA key).
+    const hs256 = await new SignJWT({ sid: sessionId })
+      .setProtectedHeader({ alg: "HS256", kid: "forged-kid" })
+      .setSubject(userId)
+      .setIssuer(env.jwtIssuer)
+      .setAudience(env.jwtAudience)
+      .setIssuedAt()
+      .setExpirationTime("5m")
+      .sign(new TextEncoder().encode("attacker-controlled-secret-value-32bytes"));
+    expect((await request(app).get("/api/me").set("Authorization", `Bearer ${hs256}`)).status).toBe(401);
+
+    // alg: none style three-part token.
+    const noneToken = `${Buffer.from(JSON.stringify({ alg: "none" })).toString("base64url")}.${Buffer.from(
+      JSON.stringify({ sub: userId, sid: sessionId, iss: env.jwtIssuer, aud: env.jwtAudience }),
+    ).toString("base64url")}.`;
+    expect((await request(app).get("/api/me").set("Authorization", `Bearer ${noneToken}`)).status).toBe(401);
+    expect((await guardGet("/guard/auth", `Bearer ${noneToken}`)).status).toBe(401);
+  });
+
+  it("rejects validly signed tokens with wrong issuer, wrong audience, expiry or missing claims", async () => {
+    const { userId, auth } = await createCustomer({ email: "jwt-claims-negative@example.com" });
+    const sessionId = String(decodeJwtPayload(rawBearerToken(auth)).sid);
+    const now = Math.floor(Date.now() / 1000);
+
+    const cases: Array<Record<string, unknown>> = [
+      { sub: userId, sid: sessionId, iss: "https://evil.example", aud: env.jwtAudience, exp: now + 300 },
+      { sub: userId, sid: sessionId, iss: env.jwtIssuer, aud: "wrong-audience", exp: now + 300 },
+      { sub: userId, sid: sessionId, iss: env.jwtIssuer, aud: env.jwtAudience, exp: now - 60 },
+      { sub: userId, iss: env.jwtIssuer, aud: env.jwtAudience, exp: now + 300 },
+      { sid: sessionId, iss: env.jwtIssuer, aud: env.jwtAudience, exp: now + 300 },
+      {
+        sub: userId,
+        sid: new ObjectId().toString(),
+        iss: env.jwtIssuer,
+        aud: env.jwtAudience,
+        exp: now + 300,
+      },
+    ];
+    for (const payload of cases) {
+      const token = await signTestJwt(payload);
+      const res = await request(app).get("/api/me").set("Authorization", `Bearer ${token}`);
+      expect(res.status).toBe(401);
+    }
+  });
+
+  it("ignores role claims in a valid token and always authorizes from the database", async () => {
+    const { userId, auth } = await createCustomer({ email: "jwt-role-claim@example.com" });
+    const sessionId = String(decodeJwtPayload(rawBearerToken(auth)).sid);
+    const now = Math.floor(Date.now() / 1000);
+    const token = await signTestJwt({
+      sub: userId,
+      sid: sessionId,
+      iss: env.jwtIssuer,
+      aud: env.jwtAudience,
+      exp: now + 300,
+      role: "admin",
+      email: "spoofed@example.com",
+    });
+
+    const me = await request(app).get("/api/me").set("Authorization", `Bearer ${token}`);
+    expect(me.status).toBe(200);
+    expect(me.body.data.role).toBe("customer");
+    expect(me.body.data.email).toBe("jwt-role-claim@example.com");
+    expect((await guardGet("/guard/admin", `Bearer ${token}`)).status).toBe(403);
+
+    // The spoofed-email token still has the real user's id/session, so /api/me
+    // must not echo claims from the token.
+    expect(me.body.data.email).not.toBe("spoofed@example.com");
+  });
+
+  it("rejects a password-change whose forwarded cookie session belongs to another user", async () => {
+    const first = await createCustomer({
+      email: "change-owner@example.com",
+      password: "OwnerPass123",
+    });
+    const second = await createCustomer({
+      email: "change-other@example.com",
+      password: "OtherPass123",
+    });
+
+    const mismatched = await request(app)
+      .post("/api/me/change-password")
+      .set("Origin", ORIGIN)
+      .set("Authorization", first.auth)
+      .set("Cookie", second.cookie)
+      .send({ currentPassword: "OtherPass123", newPassword: "NewOwner456" });
+    expect(mismatched.status).toBe(401);
+    expect(mismatched.body.error.code).toBe("UNAUTHENTICATED");
+
+    // Neither password changed; both users can still sign in with originals.
+    expect((await signIn("change-other@example.com", "OtherPass123")).status).toBe(200);
+    expect((await signIn("change-owner@example.com", "OwnerPass123")).status).toBe(200);
   });
 });

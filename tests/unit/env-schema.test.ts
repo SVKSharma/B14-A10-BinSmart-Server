@@ -290,3 +290,35 @@ describe("parseEnv Gemini assistant configuration", () => {
     expect(message).not.toContain(key);
   });
 });
+
+describe("parseEnv JWT configuration", () => {
+  it("defaults the JWT issuer to BETTER_AUTH_URL and the audience to binsmart-api", () => {
+    const defaults = parseEnv({ ...baseEnv });
+    expect(defaults.jwtIssuer).toBe("http://localhost:3000");
+    expect(defaults.jwtAudience).toBe("binsmart-api");
+
+    const empty = parseEnv({ ...baseEnv, JWT_ISSUER: "", JWT_AUDIENCE: "   " });
+    expect(empty.jwtIssuer).toBe("http://localhost:3000");
+    expect(empty.jwtAudience).toBe("binsmart-api");
+  });
+
+  it("accepts explicit JWT_ISSUER and JWT_AUDIENCE overrides", () => {
+    const parsed = parseEnv({
+      ...baseEnv,
+      JWT_ISSUER: "https://auth.example.com/",
+      JWT_AUDIENCE: "binsmart-production-api",
+    });
+    expect(parsed.jwtIssuer).toBe("https://auth.example.com");
+    expect(parsed.jwtAudience).toBe("binsmart-production-api");
+  });
+
+  it("rejects a malformed JWT_ISSUER URL", () => {
+    let message = "";
+    try {
+      parseEnv({ ...baseEnv, JWT_ISSUER: "not-a-url" });
+    } catch (error) {
+      message = error instanceof Error ? error.message : String(error);
+    }
+    expect(message).toContain("JWT_ISSUER");
+  });
+});

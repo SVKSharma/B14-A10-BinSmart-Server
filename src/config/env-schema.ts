@@ -61,6 +61,11 @@ const rawEnvSchema = z.object({
     .string({ error: "Required" })
     .min(32, "Must be at least 32 characters"),
   BETTER_AUTH_URL: httpUrl,
+  JWT_ISSUER: z.preprocess(
+    (value) => (typeof value === "string" && value.trim() === "" ? undefined : value),
+    httpUrl.optional(),
+  ),
+  JWT_AUDIENCE: optionalNonEmpty,
   GOOGLE_CLIENT_ID: z.string().trim().min(1, "Required"),
   GOOGLE_CLIENT_SECRET: z.string().trim().min(1, "Required"),
   IMGBB_API_KEY: z.string({ error: "Required" }).trim().min(1, "Required"),
@@ -111,6 +116,10 @@ export interface Env {
   databaseName: string;
   betterAuthSecret: string;
   betterAuthUrl: string;
+  /** JWT issuer; defaults to BETTER_AUTH_URL (the Better Auth public origin). */
+  jwtIssuer: string;
+  /** JWT audience expected on every verified access token. */
+  jwtAudience: string;
   googleClientId: string;
   googleClientSecret: string;
   imgbbApiKey: string;
@@ -264,6 +273,8 @@ export function parseEnv(source: NodeJS.ProcessEnv): Env {
     databaseName,
     betterAuthSecret: raw.BETTER_AUTH_SECRET,
     betterAuthUrl: raw.BETTER_AUTH_URL,
+    jwtIssuer: raw.JWT_ISSUER ?? raw.BETTER_AUTH_URL,
+    jwtAudience: raw.JWT_AUDIENCE ?? "binsmart-api",
     googleClientId: raw.GOOGLE_CLIENT_ID,
     googleClientSecret: raw.GOOGLE_CLIENT_SECRET,
     imgbbApiKey: raw.IMGBB_API_KEY,
