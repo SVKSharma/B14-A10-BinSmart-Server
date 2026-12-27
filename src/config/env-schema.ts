@@ -14,6 +14,9 @@ const NODE_ENVS = ["development", "test", "production"] as const;
 
 const PAYMENT_PROVIDERS = ["sslcommerz"] as const;
 
+export const DEFAULT_GEMINI_MODEL = "gemini-2.5-flash";
+const GEMINI_MODEL_PATTERN = /^[A-Za-z0-9._-]+$/;
+
 const MONGODB_SCHEME = /^mongodb(\+srv)?:\/\//;
 
 function isHttpUrl(value: string): boolean {
@@ -60,6 +63,15 @@ const rawEnvSchema = z.object({
   GOOGLE_CLIENT_ID: z.string().trim().min(1, "Required"),
   GOOGLE_CLIENT_SECRET: z.string().trim().min(1, "Required"),
   IMGBB_API_KEY: z.string({ error: "Required" }).trim().min(1, "Required"),
+  GEMINI_API_KEY: optionalNonEmpty,
+  GEMINI_MODEL: z.preprocess(
+    (value) => (typeof value === "string" && value.trim() === "" ? undefined : value),
+    z
+      .string()
+      .trim()
+      .regex(GEMINI_MODEL_PATTERN, "Must be a valid Gemini model name")
+      .optional(),
+  ),
   PAYMENT_PROVIDER: z
     .enum(PAYMENT_PROVIDERS, {
       error: "PAYMENT_PROVIDER must be sslcommerz.",
@@ -93,6 +105,8 @@ export interface Env {
   googleClientId: string;
   googleClientSecret: string;
   imgbbApiKey: string;
+  geminiApiKey?: string;
+  geminiModel: string;
   paymentProvider: (typeof PAYMENT_PROVIDERS)[number];
   paymentSandbox: boolean;
   sslcommerzStoreId?: string;
@@ -243,6 +257,8 @@ export function parseEnv(source: NodeJS.ProcessEnv): Env {
     googleClientId: raw.GOOGLE_CLIENT_ID,
     googleClientSecret: raw.GOOGLE_CLIENT_SECRET,
     imgbbApiKey: raw.IMGBB_API_KEY,
+    geminiApiKey: raw.GEMINI_API_KEY,
+    geminiModel: raw.GEMINI_MODEL ?? DEFAULT_GEMINI_MODEL,
     paymentProvider: raw.PAYMENT_PROVIDER,
     paymentSandbox: raw.PAYMENT_SANDBOX,
     sslcommerzStoreId: raw.SSLCOMMERZ_STORE_ID,

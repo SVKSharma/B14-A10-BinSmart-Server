@@ -11,6 +11,7 @@ import {
   type ApiRateLimitOptions,
 } from "./middleware/rate-limit.js";
 import type { ImgbbUploadResult } from "./services/imgbb.js";
+import { createAiRouter } from "./routes/ai.js";
 import { adminCategoriesRouter } from "./routes/admin-categories.js";
 import {
   adminAreasRouter,
@@ -33,6 +34,7 @@ import { operatorRequestsRouter } from "./routes/operator-requests.js";
 import { createPaymentCallbacksRouter } from "./routes/payment-callbacks.js";
 import { publicRouter } from "./routes/public.js";
 import { createUploadsRouter } from "./routes/uploads.js";
+import type { AiGenerator } from "./services/ai-assistant.js";
 import type { PaymentProviderAdapter } from "./services/payment-provider.js";
 
 const REQUEST_ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
@@ -54,6 +56,10 @@ export interface CreateAppOptions {
    * adapter configured from env. Callback and Pay Now routes share it.
    */
   paymentProvider?: PaymentProviderAdapter;
+  /** Injectable Gemini text generator for tests; defaults to the real SDK. */
+  aiGenerate?: AiGenerator;
+  aiTimeoutMs?: number;
+  aiRateLimit?: { windowMs?: number; limit?: number };
 }
 
 export function createApp(options: CreateAppOptions = {}): Express {
@@ -127,6 +133,14 @@ export function createApp(options: CreateAppOptions = {}): Express {
     "/api/customer/requests",
     createCustomerRequestsRouter({
       paymentProvider: options.paymentProvider,
+    }),
+  );
+  app.use(
+    "/api/ai",
+    createAiRouter({
+      generate: options.aiGenerate,
+      timeoutMs: options.aiTimeoutMs,
+      rateLimit: options.aiRateLimit,
     }),
   );
   app.use("/api/customer/dashboard", customerDashboardRouter);

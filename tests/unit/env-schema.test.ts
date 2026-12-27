@@ -243,3 +243,41 @@ describe("parseEnv", () => {
     expect(message).not.toContain(leakedKey);
   });
 });
+
+describe("parseEnv Gemini assistant configuration", () => {
+  it("treats the Gemini key as optional and defaults the model", () => {
+    const defaults = parseEnv({ ...baseEnv });
+    expect(defaults.geminiApiKey).toBeUndefined();
+    expect(defaults.geminiModel).toBe("gemini-2.5-flash");
+
+    const empty = parseEnv({ ...baseEnv, GEMINI_API_KEY: "", GEMINI_MODEL: "" });
+    expect(empty.geminiApiKey).toBeUndefined();
+    expect(empty.geminiModel).toBe("gemini-2.5-flash");
+  });
+
+  it("accepts a configured Gemini key and custom model", () => {
+    const parsed = parseEnv({
+      ...baseEnv,
+      GEMINI_API_KEY: "test-only-gemini-key-value",
+      GEMINI_MODEL: "gemini-2.5-pro",
+    });
+    expect(parsed.geminiApiKey).toBe("test-only-gemini-key-value");
+    expect(parsed.geminiModel).toBe("gemini-2.5-pro");
+  });
+
+  it("rejects a malformed Gemini model name without echoing the API key", () => {
+    const key = "SI_SECRET_GEMINI_KEY_LEAK1";
+    let message = "";
+    try {
+      parseEnv({
+        ...baseEnv,
+        GEMINI_API_KEY: key,
+        GEMINI_MODEL: "gemini model with spaces!",
+      });
+    } catch (error) {
+      message = error instanceof Error ? error.message : String(error);
+    }
+    expect(message).toContain("GEMINI_MODEL");
+    expect(message).not.toContain(key);
+  });
+});

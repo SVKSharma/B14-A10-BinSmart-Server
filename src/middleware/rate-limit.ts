@@ -49,3 +49,31 @@ export function createUploadRateLimiter(
     },
   });
 }
+
+/**
+ * Per-user AI assistant limiter: 20 chat turns per signed-in customer per
+ * 10 minutes. Mount after auth guards so the key is the verified user id.
+ */
+export function createAiRateLimiter(
+  options: { windowMs?: number; limit?: number } = {},
+) {
+  return rateLimit({
+    windowMs: options.windowMs ?? 10 * 60_000,
+    limit: options.limit ?? 20,
+    standardHeaders: "draft-8",
+    legacyHeaders: false,
+    keyGenerator: (req) => {
+      const userId = req.auth?.userId;
+      return userId ? `user:${userId}` : ipKeyGenerator(req.ip ?? "unknown");
+    },
+    handler: (_req, res) => {
+      res.status(429).json({
+        error: {
+          code: "RATE_LIMITED",
+          message:
+            "You have reached the AI assistant limit. Please wait a few minutes and try again.",
+        },
+      });
+    },
+  });
+}
