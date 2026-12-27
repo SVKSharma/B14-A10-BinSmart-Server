@@ -189,6 +189,32 @@ export function parseEnv(source: NodeJS.ProcessEnv): Env {
       // Invalid URLs are already reported by the field schemas.
     }
 
+    if (raw.NODE_ENV === "production") {
+      // Production cookies are Secure, OAuth callbacks and payment callbacks
+      // are public URLs, and JWTs are verified against the configured issuer;
+      // all of them must be served over TLS.
+      const publicUrls = [
+        ["CLIENT_URL", raw.CLIENT_URL],
+        ["BETTER_AUTH_URL", raw.BETTER_AUTH_URL],
+        ["SERVER_PUBLIC_URL", raw.SERVER_PUBLIC_URL],
+        ["JWT_ISSUER", raw.JWT_ISSUER],
+      ] as const;
+      for (const [field, value] of publicUrls) {
+        if (!value) continue;
+        try {
+          if (new URL(value).protocol !== "https:") {
+            ctx.addIssue({
+              code: "custom",
+              path: [field],
+              message: "Must use https in production",
+            });
+          }
+        } catch {
+          // Invalid URLs are already reported by the field schemas.
+        }
+      }
+    }
+
     if (raw.NODE_ENV === "test") {
       if (!raw.MONGODB_URI_TEST) {
         ctx.addIssue({

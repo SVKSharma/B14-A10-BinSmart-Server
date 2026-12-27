@@ -467,6 +467,9 @@ collectionRequestSchema.index({ operator: 1, "pickup.preferredDate": 1, _id: -1 
 collectionRequestSchema.index({ status: 1, createdAt: -1 });
 collectionRequestSchema.index({ paymentStatus: 1, createdAt: -1 });
 collectionRequestSchema.index({ "serviceArea.id": 1, createdAt: -1 });
+// Referenced-row delete guards in admin categories/locations read these paths.
+collectionRequestSchema.index({ "items.category": 1 });
+collectionRequestSchema.index({ "items.recyclingCenter.id": 1 });
 
 export const CollectionRequestModel: Model<CollectionRequestDocument> =
   (mongoose.models.CollectionRequest as

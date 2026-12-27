@@ -117,6 +117,11 @@ export function createApp(options: CreateAppOptions = {}): Express {
   // does not depend on an already-open database connection.
   app.all("/api/auth/{*splat}", async (req, res, next) => {
     try {
+      // Auth responses can carry session cookies or (at /api/auth/token) an
+      // access JWT. Mark every auth response non-cacheable so no browser or
+      // intermediary proxy stores credentials.
+      res.setHeader("Cache-Control", "no-store");
+      res.setHeader("Pragma", "no-cache");
       await getAuthHandler()(req, res);
     } catch (error) {
       next(error);

@@ -966,4 +966,54 @@ describe("JWT access tokens and Bearer-only business routes (Section 30)", () =>
     expect((await signIn("change-other@example.com", "OtherPass123")).status).toBe(200);
     expect((await signIn("change-owner@example.com", "OwnerPass123")).status).toBe(200);
   });
+
+  it("marks credential-bearing auth responses no-store and refuses token exchange for disabled accounts", async () => {
+    const { cookie, auth, userId } = await createCustomer({
+      email: "jwt-disabled@example.com",
+      password: "Secret123",
+    });
+
+    const issued = await request(app).get("/api/auth/token").set("Cookie", cookie);
+    expect(issued.status).toBe(200);
+    expect(issued.headers["cache-control"]).toBe("no-store");
+    expect(issued.headers["pragma"]).toBe("no-cache");
+
+    // /get-session is no-store too and never attaches a JWT header; the token
+    // exchange endpoint is the only path that mints access tokens.
+    const sessionInfo = await request(app)
+      .get("/api/auth/get-session")
+      .set("Cookie", cookie);
+    expect(sessionInfo.status).toBe(200);
+    expect(sessionInfo.headers["cache-control"]).toBe("no-store");
+    expect(sessionInfo.headers["set-auth-jwt"]).toBeUndefined();
+
+    const signedIn = await signIn("jwt-disabled@example.com", "Secret123");
+    expect(signedIn.status).toBe(200);
+    expect(signedIn.headers["cache-control"]).toBe("no-store");
+
+    // Even while a session row still exists, a disabled account cannot mint
+    // a fresh access token or keep using one it already holds.
+    await db
+      .collection("user")
+      .updateOne(
+        { _id: new ObjectId(userId) },
+        { $set: { disabledAt: new Date() } },
+      );
+    const exchange = await request(app).get("/api/auth/token").set("Cookie", cookie);
+    expect(exchange.status).toBe(403);
+    expect(exchange.body.code).toBe("ACCOUNT_DISABLED");
+    expect(exchange.body).not.toHaveProperty("token");
+    expect(exchange.headers["cache-control"]).toBe("no-store");
+
+    const existing = await getMe(auth);
+    expect(existing.status).toBe(403);
+    expect(existing.body.error.code).toBe("ACCOUNT_DISABLED");
+
+    // Once sessions are revoked (the operator deactivation flow), cookie
+    // exchange fails as an unauthenticated request.
+    await db.collection("session").deleteMany({ userId: new ObjectId(userId) });
+    const revoked = await request(app).get("/api/auth/token").set("Cookie", cookie);
+    expect(revoked.status).toBe(401);
+    expect(revoked.body).not.toHaveProperty("token");
+  });
 });

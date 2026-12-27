@@ -155,6 +155,10 @@ describe("mapSslCommerzRecord", () => {
     expect(mapSslCommerzRecord({ ...base, status: "SOMETHING_NEW" }).outcome).toBe(
       "UNVERIFIED",
     );
+    // Refund/chargeback-style statuses are never treated as verified success.
+    for (const status of ["REFUNDED", "REFUND", "REFUND_REQUESTED", "CHARGEBACK"]) {
+      expect(mapSslCommerzRecord({ ...base, status }).outcome).toBe("UNVERIFIED");
+    }
     expect(mapSslCommerzRecord({ ...base, status: "VALID", tran_id: "bad id!" }).outcome).toBe(
       "UNVERIFIED",
     );

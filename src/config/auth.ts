@@ -28,7 +28,7 @@ function badRequest(code: string, message: string): APIError {
  * full name, required Bangladeshi phone on public signup, and password
  * letter+digit composition on signup and password change.
  */
-const signupAndPasswordPolicy = (): BetterAuthPlugin => ({
+const signupAndPasswordPolicy = (db: Db): BetterAuthPlugin => ({
   id: "binsmart-password-policy",
   hooks: {
     before: [
@@ -76,6 +76,21 @@ const signupAndPasswordPolicy = (): BetterAuthPlugin => ({
           });
         }),
       },
+      {
+        // Never mint an access JWT for a disabled account, even if a stale
+        // session row still exists (deactivation also revokes sessions).
+        matcher: (context) => context.path === "/token",
+        handler: createAuthMiddleware(async (ctx) => {
+          const userId = ctx.context.session?.user.id;
+          if (!userId) return;
+          const dbUser = await findAuthUserById(db, userId);
+          if (!dbUser?.disabledAt) return;
+          throw APIError.from("FORBIDDEN", {
+            code: "ACCOUNT_DISABLED",
+            message: "This account has been disabled.",
+          });
+        }),
+      },
     ],
   },
 });
@@ -89,7 +104,7 @@ export function createAuth(db: Db) {
     trustedOrigins: [env.clientUrl],
     database: mongodbAdapter(db),
     plugins: [
-      signupAndPasswordPolicy(),
+      signupAndPasswordPolicy(db),
       jwt({
         jwks: {
           keyPairConfig: { alg: "EdDSA" },
@@ -105,6 +120,10 @@ export function createAuth(db: Db) {
           // (user id) and the session id used for revocation checks.
           definePayload: ({ session }) => ({ sid: session.id }),
         },
+        // Tokens are only minted by the cookie-authenticated /api/auth/token
+        // exchange, which also rejects disabled accounts. Do not attach a
+        // token to /get-session responses.
+        disableSettingJwtHeader: true,
       }),
     ],
     emailAndPassword: {

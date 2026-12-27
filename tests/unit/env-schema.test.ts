@@ -322,3 +322,38 @@ describe("parseEnv JWT configuration", () => {
     expect(message).toContain("JWT_ISSUER");
   });
 });
+
+describe("parseEnv production transport hardening", () => {
+  const productionEnv: NodeJS.ProcessEnv = {
+    ...baseEnv,
+    NODE_ENV: "production",
+    CLIENT_URL: "https://app.example.com",
+    BETTER_AUTH_URL: "https://app.example.com",
+    SERVER_PUBLIC_URL: "https://api.example.com",
+    MONGODB_URI_TEST: undefined,
+  };
+
+  it("accepts https origins and defaults the JWT issuer to the https auth URL", () => {
+    const parsed = parseEnv(productionEnv);
+    expect(parsed.nodeEnv).toBe("production");
+    expect(parsed.clientUrl).toBe("https://app.example.com");
+    expect(parsed.betterAuthUrl).toBe("https://app.example.com");
+    expect(parsed.serverPublicUrl).toBe("https://api.example.com");
+    expect(parsed.jwtIssuer).toBe("https://app.example.com");
+  });
+
+  it("rejects plain-http public URLs in production", () => {
+    expect(() =>
+      parseEnv({ ...productionEnv, CLIENT_URL: "http://app.example.com" }),
+    ).toThrow(/CLIENT_URL: Must use https in production/);
+    expect(() =>
+      parseEnv({ ...productionEnv, BETTER_AUTH_URL: "http://app.example.com" }),
+    ).toThrow(/BETTER_AUTH_URL: Must use https in production/);
+    expect(() =>
+      parseEnv({ ...productionEnv, SERVER_PUBLIC_URL: "http://api.example.com" }),
+    ).toThrow(/SERVER_PUBLIC_URL: Must use https in production/);
+    expect(() =>
+      parseEnv({ ...productionEnv, JWT_ISSUER: "http://auth.example.com" }),
+    ).toThrow(/JWT_ISSUER: Must use https in production/);
+  });
+});

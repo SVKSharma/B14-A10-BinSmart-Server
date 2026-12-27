@@ -1073,6 +1073,37 @@ describe("SSLCommerz callbacks and server-side verification", () => {
     expect((await allPayments(id)).length).toBe(1);
   });
 
+  it("ignores refund-style outcomes and never marks paid or silently refunds", async () => {
+    const customer = await createUser("customer");
+    const { id } = await insertRequest(customer);
+    const attempt = await openCheckout(customer, id);
+    verifyCallbackMock.mockResolvedValueOnce(
+      makeOutcome({
+        outcome: "UNVERIFIED",
+        tranId: attempt.tranId,
+        providerStatus: "REFUNDED",
+        failureCode: null,
+      }),
+    );
+
+    const res = await ipn({ tran_id: attempt.tranId, status: "REFUNDED" });
+    expect(res.status).toBe(200);
+    expect(res.text).toBe("OK");
+
+    const stored = await dbPayment(attempt.id);
+    expect(stored).toMatchObject({
+      status: "PENDING",
+      failureCode: null,
+      reviewReason: null,
+    });
+    const requestDoc = await dbRequest(id);
+    expect(requestDoc!.status).toBe("AWAITING_PAYMENT");
+    expect(requestDoc!.paymentStatus).not.toBe("PAID");
+    expect(requestDoc!.paidAt).toBeNull();
+    expect(await paymentNotifications(id)).toHaveLength(0);
+    expect(await allPayments(id)).toHaveLength(1);
+  });
+
   it("handles parallel success callbacks with exactly one success winner", async () => {
     const customer = await createUser("customer");
     const { id } = await insertRequest(customer);
