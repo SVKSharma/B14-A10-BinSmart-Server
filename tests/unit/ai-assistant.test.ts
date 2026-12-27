@@ -13,7 +13,11 @@ import {
   type AiGenerator,
 } from "../../src/services/ai-assistant.js";
 import { AppError } from "../../src/lib/errors.js";
-import type { GeminiGenerateInput } from "../../src/config/gemini.js";
+import {
+  generateWithModelFallback,
+  resolveGeminiModels,
+  type GeminiGenerateInput,
+} from "../../src/config/gemini.js";
 
 const CATEGORIES = [
   {
@@ -285,5 +289,92 @@ describe("generateAssistantReply", () => {
       code: "AI_UNAVAILABLE",
       message: AI_UNAVAILABLE_MESSAGE,
     });
+  });
+});
+
+describe("Gemini primary and fallback model selection", () => {
+  it("keeps the primary first and appends a distinct fallback", () => {
+    expect(resolveGeminiModels("gemini-3.5-flash-lite", "gemma-4-31b")).toEqual([
+      "gemini-3.5-flash-lite",
+      "gemma-4-31b",
+    ]);
+    expect(resolveGeminiModels("gemini-3.5-flash-lite", "gemini-3.5-flash-lite")).toEqual([
+      "gemini-3.5-flash-lite",
+    ]);
+    expect(resolveGeminiModels("gemini-3.5-flash-lite")).toEqual([
+      "gemini-3.5-flash-lite",
+    ]);
+  });
+
+  it("falls back to the secondary model when the primary fails", async () => {
+    const calls: string[] = [];
+    const input: GeminiGenerateInput = {
+      systemInstruction: "rules",
+      contents: [{ role: "user", parts: [{ text: "hello" }] }],
+      signal: new AbortController().signal,
+    };
+    const text = await generateWithModelFallback(
+      ["gemini-3.5-flash-lite", "gemma-4-31b"],
+      input,
+      async (model) => {
+        calls.push(model);
+        if (model === "gemini-3.5-flash-lite") {
+          throw Object.assign(new Error("primary unavailable"), { status: 503 });
+        }
+        return "fallback reply";
+      },
+    );
+    expect(text).toBe("fallback reply");
+    expect(calls).toEqual(["gemini-3.5-flash-lite", "gemma-4-31b"]);
+  });
+
+  it("falls back when the primary returns an empty reply", async () => {
+    const calls: string[] = [];
+    const input: GeminiGenerateInput = {
+      systemInstruction: "rules",
+      contents: [{ role: "user", parts: [{ text: "hello" }] }],
+      signal: new AbortController().signal,
+    };
+    const text = await generateWithModelFallback(
+      ["gemini-3.5-flash-lite", "gemma-4-31b"],
+      input,
+      async (model) => {
+        calls.push(model);
+        return model === "gemini-3.5-flash-lite" ? "   " : "fallback reply";
+      },
+    );
+    expect(text).toBe("fallback reply");
+    expect(calls).toEqual(["gemini-3.5-flash-lite", "gemma-4-31b"]);
+  });
+
+  it("throws the last error when every model fails and does not retry after abort", async () => {
+    const controller = new AbortController();
+    const input: GeminiGenerateInput = {
+      systemInstruction: "rules",
+      contents: [{ role: "user", parts: [{ text: "hello" }] }],
+      signal: controller.signal,
+    };
+    const called: string[] = [];
+    await expect(
+      generateWithModelFallback(
+        ["gemini-3.5-flash-lite", "gemma-4-31b"],
+        input,
+        async (model) => {
+          called.push(model);
+          throw new Error(`${model} failed`);
+        },
+      ),
+    ).rejects.toThrow("gemma-4-31b failed");
+    expect(called).toEqual(["gemini-3.5-flash-lite", "gemma-4-31b"]);
+
+    controller.abort();
+    const afterAbort: string[] = [];
+    await expect(
+      generateWithModelFallback(["gemini-3.5-flash-lite"], input, async (model) => {
+        afterAbort.push(model);
+        return "never";
+      }),
+    ).rejects.toMatchObject({ name: "AbortError" });
+    expect(afterAbort).toEqual([]);
   });
 });

@@ -14,7 +14,8 @@ const NODE_ENVS = ["development", "test", "production"] as const;
 
 const PAYMENT_PROVIDERS = ["sslcommerz"] as const;
 
-export const DEFAULT_GEMINI_MODEL = "gemini-2.5-flash";
+export const DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite";
+export const DEFAULT_GEMINI_FALLBACK_MODEL = "gemma-4-31b";
 const GEMINI_MODEL_PATTERN = /^[A-Za-z0-9._-]+$/;
 
 const MONGODB_SCHEME = /^mongodb(\+srv)?:\/\//;
@@ -72,6 +73,14 @@ const rawEnvSchema = z.object({
       .regex(GEMINI_MODEL_PATTERN, "Must be a valid Gemini model name")
       .optional(),
   ),
+  GEMINI_FALLBACK_MODEL: z.preprocess(
+    (value) => (typeof value === "string" && value.trim() === "" ? undefined : value),
+    z
+      .string()
+      .trim()
+      .regex(GEMINI_MODEL_PATTERN, "Must be a valid Gemini model name")
+      .optional(),
+  ),
   PAYMENT_PROVIDER: z
     .enum(PAYMENT_PROVIDERS, {
       error: "PAYMENT_PROVIDER must be sslcommerz.",
@@ -107,6 +116,7 @@ export interface Env {
   imgbbApiKey: string;
   geminiApiKey?: string;
   geminiModel: string;
+  geminiFallbackModel: string;
   paymentProvider: (typeof PAYMENT_PROVIDERS)[number];
   paymentSandbox: boolean;
   sslcommerzStoreId?: string;
@@ -259,6 +269,8 @@ export function parseEnv(source: NodeJS.ProcessEnv): Env {
     imgbbApiKey: raw.IMGBB_API_KEY,
     geminiApiKey: raw.GEMINI_API_KEY,
     geminiModel: raw.GEMINI_MODEL ?? DEFAULT_GEMINI_MODEL,
+    geminiFallbackModel:
+      raw.GEMINI_FALLBACK_MODEL ?? DEFAULT_GEMINI_FALLBACK_MODEL,
     paymentProvider: raw.PAYMENT_PROVIDER,
     paymentSandbox: raw.PAYMENT_SANDBOX,
     sslcommerzStoreId: raw.SSLCOMMERZ_STORE_ID,

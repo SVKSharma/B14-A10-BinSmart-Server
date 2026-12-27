@@ -248,21 +248,30 @@ describe("parseEnv Gemini assistant configuration", () => {
   it("treats the Gemini key as optional and defaults the model", () => {
     const defaults = parseEnv({ ...baseEnv });
     expect(defaults.geminiApiKey).toBeUndefined();
-    expect(defaults.geminiModel).toBe("gemini-2.5-flash");
+    expect(defaults.geminiModel).toBe("gemini-3.5-flash-lite");
+    expect(defaults.geminiFallbackModel).toBe("gemma-4-31b");
 
-    const empty = parseEnv({ ...baseEnv, GEMINI_API_KEY: "", GEMINI_MODEL: "" });
+    const empty = parseEnv({
+      ...baseEnv,
+      GEMINI_API_KEY: "",
+      GEMINI_MODEL: "",
+      GEMINI_FALLBACK_MODEL: "",
+    });
     expect(empty.geminiApiKey).toBeUndefined();
-    expect(empty.geminiModel).toBe("gemini-2.5-flash");
+    expect(empty.geminiModel).toBe("gemini-3.5-flash-lite");
+    expect(empty.geminiFallbackModel).toBe("gemma-4-31b");
   });
 
-  it("accepts a configured Gemini key and custom model", () => {
+  it("accepts a configured Gemini key and custom primary/fallback models", () => {
     const parsed = parseEnv({
       ...baseEnv,
       GEMINI_API_KEY: "test-only-gemini-key-value",
-      GEMINI_MODEL: "gemini-2.5-pro",
+      GEMINI_MODEL: "gemini-3.5-flash-lite",
+      GEMINI_FALLBACK_MODEL: "gemma-4-31b",
     });
     expect(parsed.geminiApiKey).toBe("test-only-gemini-key-value");
-    expect(parsed.geminiModel).toBe("gemini-2.5-pro");
+    expect(parsed.geminiModel).toBe("gemini-3.5-flash-lite");
+    expect(parsed.geminiFallbackModel).toBe("gemma-4-31b");
   });
 
   it("rejects a malformed Gemini model name without echoing the API key", () => {
