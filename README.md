@@ -368,3 +368,28 @@ In-app notifications are stored in the MongoDB `notifications` collection and sc
 - Success: `{ "data": ... }`; lists add `meta`.
 - Error: `{ "error": { "code", "message", "fields"? } }`.
 - Every response carries `x-request-id`.
+
+## Dashboard APIs & aggregations (Section 24)
+
+Role-scoped overview endpoints backed entirely by MongoDB aggregation pipelines over real `collectionrequests` and `payments` records. All three routes send `Cache-Control: no-store`, require a verified session (`requireAuth()`), and pin the scope from the session — no request parameter can select another user, operator or global scope.
+
+| Method & path | Guard | Response |
+|---|---|---|
+| `GET /api/customer/dashboard` | `requireAuth()` + `requireCompleteCustomer` (own `customer` id only) | `{ data: CustomerDashboard }` |
+| `GET /api/operator/dashboard` | `requireAuth()` + `requireRole("operator")` (own `operator` id only) | `{ data: OperatorDashboard }` |
+| `GET /api/admin/dashboard` | `requireAuth()` + `requireRole("admin")` (platform-wide) | `{ data: AdminDashboard }` |
+
+**Shared metric definitions (`src/services/analytics.ts`):**
+- Weights are integer grams; money is integer poisha. Item totals are computed per request with `$reduce` before grouping. Collected waste = sum of `items.actualGrams` on requests with `collection.collectedAt` set. Recycled = sum of `recyclableGrams` on `PROCESSED` items; non-recyclable = sum of `nonRecyclableGrams` on `PROCESSED` items; collected-but-unprocessed weight is a separate `awaitingProcessingGrams` bucket (never counted as non-recyclable). Revenue = sum of `amountPoisha` on `payments` with `status: "SUCCESS"`.
+- Monthly series are zero-filled for the last 12 `Asia/Dhaka` calendar months including the current month (`YYYY-MM`, oldest first, `$dateToString` with `timezone: "Asia/Dhaka"`); buckets before the 12-month window are excluded from monthly arrays but still count in all-time cards/tables. Monthly requests bucket `createdAt`; monthly collections/waste bucket `collection.collectedAt`; monthly revenue buckets successful payments' `verifiedAt`.
+- Status overview/distribution is zero-filled for all nine request statuses. Category distribution groups collected requests' items by saved category snapshot (`category`, name, slug) with actual grams and distinct request count, sorted by actual grams descending.
+- Recycling center performance unwinds `PROCESSED` items and groups by saved centre snapshot (`recyclingCenter.id/name/address`), reporting processed items, distinct requests, processed grams, recyclable/non-recyclable grams and `recyclableRate` (`recyclableGrams / processedGrams`, 0–1 rounded to 4 decimals, 0 when processed is 0); items without a centre snapshot form an explicit `{ centerId: null, name: "Unassigned", address: null }` bucket.
+- Area-wise stats group by saved `serviceArea` snapshot; revenue comes from successful payments joined to their request's saved area snapshot, so deleted areas remain representable. Areas are ordered by request count, then revenue, then name.
+
+**Customer dashboard (`CustomerDashboardDto`):** `cards { totalRequests, pendingRequests (REQUESTED + APPROVED), scheduledPickups, completedRequests, totalWasteCollectedGrams, totalAmountPaidPoisha }`; zero-filled `statusOverview`; `monthlyRequests`; and `recentRequests` (latest 5 own requests as `CustomerRequestSummaryDto`: id, request number, statuses, fees, item count, estimated grams, preferred date/slot, timestamps). All queries match `customer: sessionCustomerId`.
+
+**Operator dashboard (`OperatorDashboardDto`):** `cards { totalAssignedRequests, newAssignedRequests (APPROVED), scheduledPickups, collectedRequests (collectedAt set), completedRequests, totalCollectedGrams }`; zero-filled `statusOverview`; `monthlyCollections` (`month, collectedRequests, collectedGrams`); and `categoryDistribution`. All queries match `operator: sessionOperatorId` (current assignments only).
+
+**Admin dashboard (`AdminDashboardDto`):** `cards { totalCustomers, totalOperators, activeOperators (approvedAt not disabled), totalRequests, pendingRequests (REQUESTED), scheduledPickups, completedRequests, totalWasteCollectedGrams, totalRecycledGrams, totalRevenuePoisha }`; `recyclingBreakdown { processedGrams, recyclableGrams, nonRecyclableGrams, awaitingProcessingGrams }`; `statusDistribution`; `monthlyRequests`; `monthlyRevenue` (`month, amountPoisha, paymentCount`); `monthlyWaste` (`month, collectedRequests, collectedGrams, recyclableGrams, nonRecyclableGrams`); `categoryDistribution`; `areaWise` (`serviceAreaId, name, city, requestCount, collectedRequests, collectedGrams, revenuePoisha`); `centerPerformance`. Users are counted from Better Auth's `user` collection (`role: "customer"`, `role: "operator"`, plus `role: "operator", disabledAt: null` for active operators); deleted operator accounts are already removed from the collection. Every response includes `generatedAt`.
+- **Errors:** `401 UNAUTHENTICATED`, `403 FORBIDDEN | PASSWORD_CHANGE_REQUIRED | ACCOUNT_DISABLED | PROFILE_INCOMPLETE` (customer onboarding), `503 SERVICE_UNAVAILABLE` if the database is unavailable.
+- **Tests:** deferred to the final testing/audit pass (Sections 32/33) per the build-first directive — planned integration coverage for 401/403/no-store guards, all-zero empty dashboards, role isolation (other customer/operator records never counted), 12-month zero-filled Dhaka buckets and out-of-window exclusion, revenue from successful payments only, recycling/awaiting-processing buckets, category/area/center snapshots including Unassigned and recyclable rate.

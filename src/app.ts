@@ -20,6 +20,11 @@ import { adminOperatorsRouter } from "./routes/admin-operators.js";
 import { adminRequestsRouter } from "./routes/admin-requests.js";
 import { customerPaymentsRouter } from "./routes/customer-payments.js";
 import { createCustomerRequestsRouter } from "./routes/customer-requests.js";
+import {
+  adminDashboardRouter,
+  customerDashboardRouter,
+  operatorDashboardRouter,
+} from "./routes/dashboards.js";
 import { healthHandler } from "./routes/health.js";
 import { meRouter } from "./routes/me.js";
 import { notificationsRouter } from "./routes/notifications.js";
@@ -124,6 +129,7 @@ export function createApp(options: CreateAppOptions = {}): Express {
       paymentProvider: options.paymentProvider,
     }),
   );
+  app.use("/api/customer/dashboard", customerDashboardRouter);
   app.use("/api/customer/payments", customerPaymentsRouter);
   app.use(
     "/api/payments/sslcommerz",
@@ -133,9 +139,11 @@ export function createApp(options: CreateAppOptions = {}): Express {
   );
   app.use("/api/operator", operatorRecyclingRouter);
   app.use("/api/operator/requests", operatorRequestsRouter);
+  app.use("/api/operator/dashboard", operatorDashboardRouter);
   app.use("/api/admin/categories", adminCategoriesRouter);
   app.use("/api/admin/operators", adminOperatorsRouter);
   app.use("/api/admin/requests", adminRequestsRouter);
+  app.use("/api/admin/dashboard", adminDashboardRouter);
   app.use("/api/admin/areas", adminAreasRouter);
   app.use("/api/admin/recycling-centers", adminCentersRouter);
 
