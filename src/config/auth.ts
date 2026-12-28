@@ -23,29 +23,6 @@ function badRequest(code: string, message: string): APIError {
   return APIError.from("BAD_REQUEST", { code, message });
 }
 
-const SIGNUP_ROLES = ["customer", "operator"] as const;
-type SignupRole = (typeof SIGNUP_ROLES)[number];
-
-/**
- * Maps the public signup selector to a safe role. Only customer and operator
- * self-registration are allowed; admin accounts are provisioned manually in
- * MongoDB Atlas. Missing accountType keeps older clients and OAuth signups on
- * the customer default.
- */
-function signupRoleFromAccountType(value: unknown): SignupRole {
-  if (value === undefined || value === null) return "customer";
-  if (
-    typeof value === "string" &&
-    (SIGNUP_ROLES as readonly string[]).includes(value)
-  ) {
-    return value as SignupRole;
-  }
-  throw badRequest(
-    "INVALID_ACCOUNT_TYPE",
-    "Choose either a customer or operator account.",
-  );
-}
-
 /**
  * Validates fields Better Auth's email/password schema doesn't cover:
  * full name, required Bangladeshi phone on public signup, and password
@@ -179,12 +156,6 @@ export function createAuth(db: Db) {
           returned: true,
           validator: { input: phoneSchema },
         },
-        accountType: {
-          type: "string",
-          required: false,
-          input: true,
-          returned: false,
-        },
         role: {
           type: "string",
           required: false,
@@ -247,26 +218,16 @@ export function createAuth(db: Db) {
             const name =
               normalizeName(user.name) ??
               (typeof user.name === "string" ? user.name.trim() : "");
-            const role = signupRoleFromAccountType(
-              (user as { accountType?: unknown }).accountType,
-            );
             return {
               data: {
                 ...user,
                 name,
-                role,
               },
             };
           },
         },
         update: {
           before: async (user) => {
-            if ("accountType" in user) {
-              throw badRequest(
-                "FIELD_NOT_ALLOWED",
-                "Account type cannot be changed after sign-up.",
-              );
-            }
             const data = { ...user };
             if (typeof data.name === "string") {
               const normalized = normalizeName(data.name);

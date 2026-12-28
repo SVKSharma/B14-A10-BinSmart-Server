@@ -262,61 +262,6 @@ describe("email/password signup", () => {
     });
   });
 
-  it("creates an operator when accountType is operator and returns the operator role from /api/me", async () => {
-    const { res, email } = await signUp({
-      email: "operator-signup@example.com",
-      name: "Field Operator",
-      accountType: "operator",
-    });
-
-    expect(res.status).toBe(200);
-    expect(res.body.user.role).toBe("operator");
-    expect(res.body.user.accountType).toBeUndefined();
-    const userDoc = await db.collection("user").findOne({ email });
-    expect(userDoc).toMatchObject({
-      name: "Field Operator",
-      phone: "01712345678",
-      role: "operator",
-      mustChangePassword: false,
-    });
-    expect(userDoc?.disabledAt ?? null).toBeNull();
-
-    const cookie = sessionCookie(res);
-    const auth = await bearerFromSessionCookie(app, cookie);
-    const me = await getMe(auth);
-    expect(me.status).toBe(200);
-    expect(me.body.data.role).toBe("operator");
-    expect(me.body.data.onboardingComplete).toBe(true);
-  });
-
-  it("accepts an explicit customer accountType", async () => {
-    const { res, email } = await signUp({
-      email: "explicit-customer@example.com",
-      accountType: "customer",
-    });
-
-    expect(res.status).toBe(200);
-    const userDoc = await db.collection("user").findOne({ email });
-    expect(userDoc?.role).toBe("customer");
-  });
-
-  it.each([
-    ["admin", "admin"],
-    ["unknown role", "superadmin"],
-    ["empty value", ""],
-    ["number", 1],
-  ])("rejects %s accountType on signup without creating an account", async (label, accountType) => {
-    const { res, email } = await signUp({
-      email: `invalid-account-type-${label.replace(/\s+/g, "-")}@example.com`,
-      accountType,
-    });
-
-    expect(res.status).toBe(400);
-    expect(res.body.code).toBe("INVALID_ACCOUNT_TYPE");
-    expect(await db.collection("user").findOne({ email })).toBeNull();
-    expect(await db.collection("account").findOne({})).toBeNull();
-  });
-
   it("rejects attempts to set disabledAt during signup without creating an account", async () => {
     const { res, email } = await signUp({
       email: "disabled-attempt@example.com",
@@ -459,10 +404,6 @@ describe("sign-in, sign-out and Google configuration", () => {
     expect(options.user?.additionalFields?.role).toMatchObject({
       defaultValue: "customer",
       input: false,
-    });
-    expect(options.user?.additionalFields?.accountType).toMatchObject({
-      input: true,
-      returned: false,
     });
 
     const base = { id: "507f1f77bcf86cd799439011", email: "a@example.com", name: "A" };
