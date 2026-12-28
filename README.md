@@ -351,6 +351,11 @@ In-app notifications are stored in the MongoDB `notifications` collection and sc
 | `npm test` | Vitest unit + integration tests (uses `MONGODB_URI_TEST`) |
 | `npm run demo:notification -- <email>` | Seed one demo notification for an existing account (idempotent; uses `MONGODB_URI`, or `MONGODB_URI_TEST` when `NODE_ENV=test`) |
 | `npm run seed:catalog` | Seed/converge demo waste categories, service areas and recycling centers (idempotent; uses `MONGODB_URI`, or `MONGODB_URI_TEST` when `NODE_ENV=test`) |
+| `npm run seed:demo` | Development-only dashboard demo seed: catalog + 6 demo accounts + 27 requests across every lifecycle status (idempotent marker `dashboard-demo-v1`; refuses `NODE_ENV=test`/`production`) |
+
+## Demo dashboard data (`seed:demo`)
+
+Runs only when `NODE_ENV=development`. It calls the real request, approval, scheduling, collection, payment and recycling services instead of inserting raw rows, so prices, timelines, notifications and analytics are consistent. It also seeds the catalog and creates six demo accounts (`nusrat.jahan@example.com`, `tanvir.ahmed@example.com`, `farhana.rahman@example.com`, `mehedi.hasan@example.com`, `rafiq.islam@example.com`, `shafiqul.karim@example.com`) with password `Demo1234`; existing admin/customer/operator accounts are reused and never modified. The 27 seeded requests span the last six months and cover `REQUESTED`, `APPROVED`, `SCHEDULED`, `COLLECTED`, `AWAITING_PAYMENT`, `PAID`, `COMPLETED`, `REJECTED` and `CANCELLED`, so all three dashboards (especially the admin overview) have real data to review.
 
 ## Behavior notes
 
