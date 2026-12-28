@@ -898,16 +898,18 @@ describe("JWT access tokens and Bearer-only business routes (Section 30)", () =>
     const now = Math.floor(Date.now() / 1000);
 
     const cases: Array<Record<string, unknown>> = [
-      { sub: userId, sid: sessionId, iss: "https://evil.example", aud: env.jwtAudience, exp: now + 300 },
-      { sub: userId, sid: sessionId, iss: env.jwtIssuer, aud: "wrong-audience", exp: now + 300 },
-      { sub: userId, sid: sessionId, iss: env.jwtIssuer, aud: env.jwtAudience, exp: now - 60 },
-      { sub: userId, iss: env.jwtIssuer, aud: env.jwtAudience, exp: now + 300 },
-      { sid: sessionId, iss: env.jwtIssuer, aud: env.jwtAudience, exp: now + 300 },
+      { sub: userId, sid: sessionId, iss: "https://evil.example", aud: env.jwtAudience, iat: now, exp: now + 300 },
+      { sub: userId, sid: sessionId, iss: env.jwtIssuer, aud: "wrong-audience", iat: now, exp: now + 300 },
+      { sub: userId, sid: sessionId, iss: env.jwtIssuer, aud: env.jwtAudience, iat: now, exp: now - 60 },
+      { sub: userId, iss: env.jwtIssuer, aud: env.jwtAudience, iat: now, exp: now + 300 },
+      { sub: userId, sid: sessionId, iss: env.jwtIssuer, aud: env.jwtAudience, exp: now + 300 },
+      { sid: sessionId, iss: env.jwtIssuer, aud: env.jwtAudience, iat: now, exp: now + 300 },
       {
         sub: userId,
         sid: new ObjectId().toString(),
         iss: env.jwtIssuer,
         aud: env.jwtAudience,
+        iat: now,
         exp: now + 300,
       },
     ];
@@ -927,6 +929,7 @@ describe("JWT access tokens and Bearer-only business routes (Section 30)", () =>
       sid: sessionId,
       iss: env.jwtIssuer,
       aud: env.jwtAudience,
+      iat: now,
       exp: now + 300,
       role: "admin",
       email: "spoofed@example.com",

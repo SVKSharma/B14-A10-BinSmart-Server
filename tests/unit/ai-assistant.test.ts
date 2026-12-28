@@ -120,16 +120,14 @@ describe("buildCategoryContext and system instruction", () => {
   });
 
   it("compacts very long category text within the snapshot budget", () => {
-    const huge = [
-      {
-        name: "Huge",
-        description: "a".repeat(5_000),
-        acceptedExamples: Array.from({ length: 20 }, () => "b".repeat(300)),
-      },
-    ];
+    const huge = Array.from({ length: 60 }, (_, index) => ({
+      name: `Huge ${index}`,
+      description: "a".repeat(5_000),
+      acceptedExamples: Array.from({ length: 20 }, () => "b".repeat(300)),
+    }));
     const context = buildCategoryContext(huge);
     expect(context.length).toBeLessThanOrEqual(12_000);
-    expect(context).toContain("Huge:");
+    expect(context).toContain("Huge 0:");
     expect(context.endsWith("…")).toBe(true);
   });
 
@@ -143,7 +141,7 @@ describe("buildCategoryContext and system instruction", () => {
     expect(instruction).toContain("You cannot read or change Bin Smart account data");
     expect(instruction).toContain("Never invent collection records");
     expect(instruction).toContain("Never ask for passwords");
-    expect(instruction).toContain("Prompt isolation");
+    expect(instruction).toContain("PROMPT ISOLATION AND SAFETY");
     expect(instruction).toContain("<<<CATALOG_REFERENCE_START>>>");
     expect(instruction).toContain("<<<CATALOG_REFERENCE_END>>>");
     expect(instruction).toContain("- Plastic: Clean plastic bottles");
