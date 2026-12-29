@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
-import express, { type Express } from "express";
-import helmet from "helmet";
+import express, { type Express, type RequestHandler } from "express";
+import helmetModule, { type HelmetOptions } from "helmet";
 import { pinoHttp } from "pino-http";
 import { getAuthHandler } from "./config/auth.js";
 import { env } from "./config/env.js";
@@ -38,6 +38,14 @@ import type { AiGenerator } from "./services/ai-assistant.js";
 import type { PaymentProviderAdapter } from "./services/payment-provider.js";
 
 const REQUEST_ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
+
+// Vercel's Node TypeScript checker resolves helmet's CommonJS declaration even
+// for ESM imports, which types the default import as the module namespace
+// instead of the callable middleware factory. At runtime Node executes the
+// callable default export, so narrow the factory type explicitly.
+const helmet = helmetModule as unknown as (
+  options?: HelmetOptions,
+) => RequestHandler;
 
 export interface CreateAppOptions {
   rateLimit?: ApiRateLimitOptions;
