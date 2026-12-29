@@ -5,6 +5,7 @@ import { env } from "./env.js";
 import { logger } from "./logger.js";
 
 let listenersAttached = false;
+let pendingConnection: Promise<typeof mongoose> | null = null;
 
 function attachConnectionLogging(): void {
   if (listenersAttached) return;
@@ -33,10 +34,21 @@ export async function connectDatabase(uri: string = env.databaseUri): Promise<ty
     return mongoose;
   }
 
-  await mongoose.connect(uri, {
-    serverSelectionTimeoutMS: 10_000,
-  });
-  logger.info({ database: databaseName }, "Connected to MongoDB");
+  if (!pendingConnection) {
+    pendingConnection = mongoose
+      .connect(uri, {
+        serverSelectionTimeoutMS: 10_000,
+      })
+      .then(() => {
+        logger.info({ database: databaseName }, "Connected to MongoDB");
+        return mongoose;
+      })
+      .finally(() => {
+        pendingConnection = null;
+      });
+  }
+
+  await pendingConnection;
   return mongoose;
 }
 

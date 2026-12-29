@@ -3,6 +3,7 @@ import express, { type Express, type RequestHandler } from "express";
 import helmetModule, { type HelmetOptions } from "helmet";
 import { pinoHttp } from "pino-http";
 import { getAuthHandler } from "./config/auth.js";
+import { connectDatabase } from "./config/database.js";
 import { env } from "./config/env.js";
 import { logger } from "./config/logger.js";
 import { errorHandler, notFoundHandler } from "./middleware/error-handler.js";
@@ -68,6 +69,11 @@ export interface CreateAppOptions {
   aiGenerate?: AiGenerator;
   aiTimeoutMs?: number;
   aiRateLimit?: { windowMs?: number; limit?: number };
+  /**
+   * Connect MongoDB on each API request when needed. Used by the default
+   * serverless (Vercel) export, which has no process-level startup hook.
+   */
+  connectDatabaseOnRequest?: boolean;
 }
 
 export function createApp(options: CreateAppOptions = {}): Express {
@@ -114,6 +120,19 @@ export function createApp(options: CreateAppOptions = {}): Express {
   );
 
   app.use(helmet());
+
+  if (options.connectDatabaseOnRequest) {
+    // Serverless cold starts (Vercel) have no process-level bootstrap, so
+    // lazily connect MongoDB before handling API requests (including health).
+    app.use("/api", async (_req, _res, next) => {
+      try {
+        await connectDatabase();
+        next();
+      } catch (error) {
+        next(error);
+      }
+    });
+  }
 
   // Health checks stay outside the API limiter so uptime monitors are not throttled.
   app.get("/api/health", healthHandler);
@@ -188,3 +207,8 @@ export function createApp(options: CreateAppOptions = {}): Express {
 
   return app;
 }
+
+// Vercel's zero-config Express entrypoint loads src/app.ts and requires a
+// default export. Local development uses src/server.ts, which boots the
+// process and connects MongoDB explicitly before listening.
+export default createApp({ connectDatabaseOnRequest: true });

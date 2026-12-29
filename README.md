@@ -18,6 +18,10 @@ npm run dev
 
 `GET http://localhost:4000/api/health` returns service and database status.
 
+### Vercel deployment
+
+Vercel's zero-config Express runtime detects `src/app.ts` and requires a **default export**. `src/app.ts` default-exports the Express app with a lazy MongoDB connection on `/api` requests (serverless cold starts have no process-level startup hook); local development still uses `src/server.ts`, which connects before listening. All routes live under `/api` — root `/` returns 404 and the health endpoint is `/api/health`. Production requires the same environment variables as local, with `CLIENT_URL`, `BETTER_AUTH_URL`, `SERVER_PUBLIC_URL` and any `JWT_ISSUER` using `https://`.
+
 ## Environment variables
 
 See `.env.example`. The server refuses to start when required values are missing or invalid. In test mode the database name in `MONGODB_URI_TEST` must end in `_test`; non-test environments refuse `*_test` databases. `BETTER_AUTH_URL` must share the client origin (`CLIENT_URL`) so auth cookies and OAuth callbacks are first-party. In production (`NODE_ENV=production`), `CLIENT_URL`, `BETTER_AUTH_URL`, `SERVER_PUBLIC_URL` and (when set) `JWT_ISSUER` must all be `https://` URLs (Secure cookies, OAuth/payment callbacks and JWT issuer all rely on TLS).
