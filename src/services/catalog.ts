@@ -9,6 +9,7 @@ import {
   ServiceAreaModel,
   type ServiceAreaDocument,
 } from "../models/service-area.js";
+import { CollectionRequestModel } from "../models/collection-request.js";
 
 export interface PublicCategoryDto {
   id: string;
@@ -91,4 +92,116 @@ export async function listActiveAreas(): Promise<PublicAreaDto[]> {
     .sort({ city: 1, name: 1, _id: 1 })
     .lean<WithId<ServiceAreaDocument>[]>();
   return records.map(toPublicAreaDto);
+}
+
+export interface PublicImpactDto {
+  /** Verified collected weight across all handovers (integer grams). */
+  collectedGrams: number;
+  /** Processed recyclable weight recorded at recycling centres (integer grams). */
+  recycledGrams: number;
+  /** Requests fully completed after payment and recycling. */
+  completedPickups: number;
+  /** Distinct customers with at least one completed pickup. */
+  householdsServed: number;
+  /** Active service areas currently open for collection. */
+  activePickupAreas: number;
+}
+
+interface PublicImpactAggregate {
+  collectedGrams?: number;
+  recycledGrams?: number;
+  completedPickups?: number;
+  households?: unknown[];
+}
+
+/**
+ * Aggregate-only public impact totals. No customer, address or request-level
+ * data leaves this function; figures come straight from MongoDB records so the
+ * marketing counters can never drift from actual operations.
+ */
+export async function getPublicImpact(): Promise<PublicImpactDto> {
+  const [rows, activePickupAreas] = await Promise.all([
+    CollectionRequestModel.aggregate<PublicImpactAggregate>([
+      {
+        $addFields: {
+          isCollected: {
+            $ne: [{ $ifNull: ["$collection.collectedAt", null] }, null],
+          },
+          itemsActualGrams: {
+            $reduce: {
+              input: { $ifNull: ["$items", []] },
+              initialValue: 0,
+              in: {
+                $add: ["$$value", { $ifNull: ["$$this.actualGrams", 0] }],
+              },
+            },
+          },
+          processedRecyclableGrams: {
+            $reduce: {
+              input: { $ifNull: ["$items", []] },
+              initialValue: 0,
+              in: {
+                $add: [
+                  "$$value",
+                  {
+                    $cond: [
+                      { $eq: ["$$this.processingStatus", "PROCESSED"] },
+                      { $ifNull: ["$$this.recyclableGrams", 0] },
+                      0,
+                    ],
+                  },
+                ],
+              },
+            },
+          },
+        },
+      },
+      {
+        $group: {
+          _id: null,
+          collectedGrams: {
+            $sum: {
+              $cond: ["$isCollected", "$itemsActualGrams", 0],
+            },
+          },
+          recycledGrams: { $sum: "$processedRecyclableGrams" },
+          completedPickups: {
+            $sum: { $cond: [{ $eq: ["$status", "COMPLETED"] }, 1, 0] },
+          },
+          households: {
+            $addToSet: {
+              $cond: [{ $eq: ["$status", "COMPLETED"] }, "$customer", null],
+            },
+          },
+        },
+      },
+      {
+        $project: {
+          _id: 0,
+          collectedGrams: { $ifNull: ["$collectedGrams", 0] },
+          recycledGrams: { $ifNull: ["$recycledGrams", 0] },
+          completedPickups: { $ifNull: ["$completedPickups", 0] },
+          households: {
+            $filter: {
+              input: { $ifNull: ["$households", []] },
+              as: "household",
+              cond: { $ne: ["$$household", null] },
+            },
+          },
+        },
+      },
+    ]),
+    ServiceAreaModel.countDocuments({ active: true, deletedAt: null }),
+  ]);
+
+  const summary = rows[0];
+  return {
+    collectedGrams: Number(summary?.collectedGrams ?? 0),
+    recycledGrams: Number(summary?.recycledGrams ?? 0),
+    completedPickups: Number(summary?.completedPickups ?? 0),
+    householdsServed: Array.isArray(summary?.households)
+      ? summary.households.length
+      : 0,
+    activePickupAreas,
+  };
 }

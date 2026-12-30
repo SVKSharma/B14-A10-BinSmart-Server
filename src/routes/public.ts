@@ -2,6 +2,7 @@ import { Router, type Request, type Response } from "express";
 import { z } from "zod";
 import {
   getActiveCategoryBySlug,
+  getPublicImpact,
   listActiveAreas,
   listActiveCategories,
 } from "../services/catalog.js";
@@ -55,6 +56,17 @@ publicRouter.get("/areas", async (req: Request, res: Response, next) => {
   try {
     noQuerySchema.parse(req.query);
     const data = await listActiveAreas();
+    setCacheable(res);
+    res.json({ data });
+  } catch (error) {
+    next(error);
+  }
+});
+
+publicRouter.get("/impact", async (req: Request, res: Response, next) => {
+  try {
+    noQuerySchema.parse(req.query);
+    const data = await getPublicImpact();
     setCacheable(res);
     res.json({ data });
   } catch (error) {
