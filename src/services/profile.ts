@@ -7,6 +7,7 @@ import {
   normalizePhone,
 } from "../lib/auth-policy.js";
 import {
+  accountHasPassword,
   findAuthUserById,
   resolveUserRole,
   toMeResponse,
@@ -215,5 +216,6 @@ export async function updateSelfProfile(
   if (!updatedRole) {
     throw new AppError(403, "FORBIDDEN", "This account has an invalid role.");
   }
-  return toMeResponse(updated, updatedRole);
+  const hasPassword = await accountHasPassword(db, userId);
+  return toMeResponse(updated, updatedRole, hasPassword);
 }

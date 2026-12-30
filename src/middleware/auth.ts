@@ -3,6 +3,7 @@ import { getDatabase } from "../config/database.js";
 import { verifyAccessToken } from "../config/jwt.js";
 import { AppError } from "../lib/errors.js";
 import {
+  accountHasPassword,
   findAuthUserById,
   hasActiveSession,
   isOnboardingComplete,
@@ -61,11 +62,10 @@ async function resolveAuthContext(req: Request): Promise<AuthContext> {
   const dbUser = await findAuthUserById(db, verified.userId);
   if (!dbUser) throw unauthenticated();
 
-  const sessionActive = await hasActiveSession(
-    db,
-    verified.sessionId,
-    verified.userId,
-  );
+  const [sessionActive, hasPassword] = await Promise.all([
+    hasActiveSession(db, verified.sessionId, verified.userId),
+    accountHasPassword(db, verified.userId),
+  ]);
   if (!sessionActive) throw unauthenticated();
 
   const role = resolveUserRole(dbUser);
@@ -77,7 +77,7 @@ async function resolveAuthContext(req: Request): Promise<AuthContext> {
 
   return {
     userId: dbUser._id.toString(),
-    user: toMeResponse(dbUser, role),
+    user: toMeResponse(dbUser, role, hasPassword),
   };
 }
 

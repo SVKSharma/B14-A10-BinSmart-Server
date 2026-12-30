@@ -1619,7 +1619,7 @@ export async function seedDemoData(params: {
   > = {
     primary: {
       user: primaryCustomerAccount.user,
-      me: toMeResponse(primaryCustomerAccount.user, "customer"),
+      me: toMeResponse(primaryCustomerAccount.user, "customer", true),
     },
   };
   const operators: Partial<
@@ -1627,7 +1627,7 @@ export async function seedDemoData(params: {
   > = {
     primary: {
       user: primaryOperatorAccount.user,
-      me: toMeResponse(primaryOperatorAccount.user, "operator"),
+      me: toMeResponse(primaryOperatorAccount.user, "operator", true),
     },
   };
 
@@ -1641,12 +1641,12 @@ export async function seedDemoData(params: {
     if (definition.role === "customer") {
       customers[definition.key as CustomerKey] = {
         user: ensured.user,
-        me: toMeResponse(ensured.user, "customer"),
+        me: toMeResponse(ensured.user, "customer", true),
       };
     } else if (definition.role === "operator") {
       operators[definition.key as OperatorKey] = {
         user: ensured.user,
-        me: toMeResponse(ensured.user, "operator"),
+        me: toMeResponse(ensured.user, "operator", true),
       };
     }
   }

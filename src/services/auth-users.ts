@@ -35,6 +35,8 @@ export interface MeResponse {
   image: string | null;
   onboardingComplete: boolean;
   mustChangePassword: boolean;
+  /** False for Google-only accounts, which have no Bin Smart password. */
+  hasPassword: boolean;
 }
 
 export interface AuthProfileUpdate {
@@ -98,7 +100,29 @@ export function isOnboardingComplete(user: Pick<AuthUserDocument, "phone">): boo
   return normalizePhone(user.phone) !== null;
 }
 
-export function toMeResponse(user: AuthUserRecord | AuthUserDocument, role: UserRole): MeResponse {
+/**
+ * True when the user has a Better Auth credential account with a password.
+ * Google-only sign-ups have an OAuth account row but no credential row, so
+ * there is no Bin Smart password they can change.
+ */
+export async function accountHasPassword(
+  db: Db,
+  userId: string,
+): Promise<boolean> {
+  const objectId = toObjectId(userId);
+  if (!objectId) return false;
+  const account = await db.collection("account").findOne(
+    { userId: objectId, providerId: "credential" },
+    { projection: { password: 1 } },
+  );
+  return typeof account?.password === "string" && account.password.length > 0;
+}
+
+export function toMeResponse(
+  user: AuthUserRecord | AuthUserDocument,
+  role: UserRole,
+  hasPassword: boolean,
+): MeResponse {
   return {
     id: user._id.toString(),
     role,
@@ -108,6 +132,7 @@ export function toMeResponse(user: AuthUserRecord | AuthUserDocument, role: User
     image: user.image ?? null,
     onboardingComplete: isOnboardingComplete(user),
     mustChangePassword: Boolean(user.mustChangePassword),
+    hasPassword,
   };
 }
 

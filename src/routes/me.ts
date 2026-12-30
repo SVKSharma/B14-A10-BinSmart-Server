@@ -12,6 +12,7 @@ import {
   phoneSchema,
 } from "../lib/auth-policy.js";
 import {
+  accountHasPassword,
   findAuthUserById,
   resolveUserRole,
   toMeResponse,
@@ -58,7 +59,8 @@ async function loadMe(userId: string) {
   if (!updated) throw new AppError(401, "UNAUTHENTICATED", "Authentication required.");
   const role = resolveUserRole(updated);
   if (!role) throw new AppError(403, "FORBIDDEN", "This account has an invalid role.");
-  return toMeResponse(updated, role);
+  const hasPassword = await accountHasPassword(getDatabase(), userId);
+  return toMeResponse(updated, role, hasPassword);
 }
 
 export const meRouter = Router();
@@ -121,8 +123,12 @@ meRouter.post(
       if (!updated) throw new AppError(401, "UNAUTHENTICATED", "Authentication required.");
       const role = resolveUserRole(updated);
       if (!role) throw new AppError(403, "FORBIDDEN", "This account has an invalid role.");
+      const hasPassword = await accountHasPassword(
+        getDatabase(),
+        authContext.userId,
+      );
 
-      res.json({ data: toMeResponse(updated, role) });
+      res.json({ data: toMeResponse(updated, role, hasPassword) });
     } catch (error) {
       next(error);
     }
@@ -136,6 +142,14 @@ meRouter.post(
     try {
       const body = changePasswordSchema.parse(req.body);
       const authContext = getAuthContext(req);
+
+      if (!(await accountHasPassword(getDatabase(), authContext.userId))) {
+        throw new AppError(
+          400,
+          "PASSWORD_NOT_SET",
+          "This account signs in with Google, so there's no Bin Smart password to change.",
+        );
+      }
 
       // Better Auth's credential update authenticates with the session cookie
       // forwarded by the same-origin browser. Require that session to belong

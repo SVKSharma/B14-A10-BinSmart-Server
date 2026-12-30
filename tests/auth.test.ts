@@ -258,6 +258,7 @@ describe("email/password signup", () => {
         image: null,
         onboardingComplete: true,
         mustChangePassword: false,
+        hasPassword: true,
       },
     });
   });
@@ -721,6 +722,7 @@ describe("Google onboarding gate", () => {
       image: "https://example.com/avatar.png",
       onboardingComplete: false,
       mustChangePassword: false,
+      hasPassword: true,
     });
 
     expect((await guardGet("/guard/auth", auth)).status).toBe(200);
@@ -786,6 +788,53 @@ describe("Google onboarding gate", () => {
       phone: "01812345678",
       role: "customer",
     });
+  });
+
+  it("reports Google-only accounts as passwordless and rejects password changes clearly", async () => {
+    const { cookie, auth, email, userId } = await createCustomer({
+      email: "google.only@example.com",
+      password: "GooglePass1",
+    });
+
+    // Mirror a real Google sign-up: no credential row, only a Google OAuth
+    // account. The existing session remains valid for checking /api/me.
+    await db.collection("account").deleteMany({ userId: new ObjectId(userId) });
+    const context = await getAuth().$context;
+    await context.internalAdapter.linkAccount({
+      userId,
+      providerId: "google",
+      accountId: "google-sub-google-only",
+    });
+
+    const me = await getMe(auth);
+    expect(me.status).toBe(200);
+    expect(me.body.data).toMatchObject({
+      id: userId,
+      role: "customer",
+      hasPassword: false,
+    });
+
+    const change = await request(app)
+      .post("/api/me/change-password")
+      .set("Origin", ORIGIN)
+      .set("Authorization", auth)
+      .set("Cookie", cookie)
+      .send({ currentPassword: "GooglePass1", newPassword: "NewPass123" });
+    expect(change.status).toBe(400);
+    expect(change.body.error).toEqual({
+      code: "PASSWORD_NOT_SET",
+      message:
+        "This account signs in with Google, so there's no Bin Smart password to change.",
+    });
+
+    // The account still has no credential row and cannot sign in with the old
+    // password after simulating the OAuth-only account.
+    expect((await signIn(email, "GooglePass1")).status).toBe(401);
+    expect(
+      await db
+        .collection("account")
+        .countDocuments({ userId: new ObjectId(userId), providerId: "credential" }),
+    ).toBe(0);
   });
 });
 
