@@ -19,7 +19,7 @@ import {
   WasteCategoryModel,
   type WasteCategoryDocument,
 } from "../src/models/waste-category.js";
-import { seedCatalog } from "../src/services/catalog-seed.js";
+import { CATALOG_SEED, seedCatalog } from "../src/services/catalog-seed.js";
 
 const app = createApp({ rateLimit: { limit: 10_000, windowMs: 60_000 } });
 
@@ -34,7 +34,12 @@ const EXPECTED_CATEGORY_SLUGS = [
   "e-waste",
 ];
 
-const EXPECTED_ACTIVE_AREAS = [
+const EXPECTED_AREA_TOTAL = CATALOG_SEED.areas.length;
+const EXPECTED_ACTIVE_AREA_TOTAL = CATALOG_SEED.areas.filter(
+  (area) => area.active,
+).length;
+
+const EXPECTED_DHAKA_NEIGHBOURHOODS = [
   "Banani",
   "Bashundhara R/A",
   "Dhanmondi",
@@ -81,10 +86,10 @@ describe("deterministic catalog demo seed", () => {
       total: 7,
     });
     expect(first.areas).toEqual({
-      created: 8,
+      created: EXPECTED_AREA_TOTAL,
       updated: 0,
       unchanged: 0,
-      total: 8,
+      total: EXPECTED_AREA_TOTAL,
     });
     expect(first.centers).toEqual({
       created: 5,
@@ -103,8 +108,8 @@ describe("deterministic catalog demo seed", () => {
     expect(second.areas).toEqual({
       created: 0,
       updated: 0,
-      unchanged: 8,
-      total: 8,
+      unchanged: EXPECTED_AREA_TOTAL,
+      total: EXPECTED_AREA_TOTAL,
     });
     expect(second.centers).toEqual({
       created: 0,
@@ -114,14 +119,16 @@ describe("deterministic catalog demo seed", () => {
     });
 
     expect(await db.collection("wastecategories").countDocuments()).toBe(7);
-    expect(await db.collection("serviceareas").countDocuments()).toBe(8);
+    expect(await db.collection("serviceareas").countDocuments()).toBe(
+      EXPECTED_AREA_TOTAL,
+    );
     expect(await db.collection("recyclingcenters").countDocuments()).toBe(5);
     expect(
       await db.collection("wastecategories").countDocuments({ active: true }),
     ).toBe(6);
     expect(
       await db.collection("serviceareas").countDocuments({ active: true }),
-    ).toBe(7);
+    ).toBe(EXPECTED_ACTIVE_AREA_TOTAL);
     expect(
       await db.collection("recyclingcenters").countDocuments({ active: true }),
     ).toBe(4);
@@ -154,8 +161,17 @@ describe("deterministic catalog demo seed", () => {
 
     const inactiveArea = await db
       .collection<ServiceAreaDocument>("serviceareas")
-      .findOne({ name: "Savar" });
+      .findOne({ name: "Ashulia" });
     expect(inactiveArea?.active).toBe(false);
+    const savarArea = await db
+      .collection<ServiceAreaDocument>("serviceareas")
+      .findOne({ name: "Savar", city: "Dhaka" });
+    expect(savarArea?.active).toBe(true);
+    expect(
+      await db
+        .collection<ServiceAreaDocument>("serviceareas")
+        .findOne({ name: "Sylhet Sadar", city: "Sylhet" }),
+    ).toMatchObject({ active: true });
     const inactiveCenter = await db
       .collection("recyclingcenters")
       .findOne({ name: "Old Dhaka Sorting Shed" });
@@ -182,7 +198,7 @@ describe("deterministic catalog demo seed", () => {
     expect(result.categories.created).toBe(0);
     expect(result.categories.unchanged).toBe(6);
     expect(result.areas.updated).toBe(1);
-    expect(result.areas.unchanged).toBe(7);
+    expect(result.areas.unchanged).toBe(EXPECTED_AREA_TOTAL - 1);
     expect(result.centers.updated).toBe(1);
     expect(result.centers.unchanged).toBe(4);
 
@@ -372,8 +388,9 @@ describe("GET /api/public/areas", () => {
       "public, max-age=30, stale-while-revalidate=60",
     );
     const data = res.body.data as Array<Record<string, unknown>>;
-    expect(data.map((area) => area.name)).toEqual(
-      EXPECTED_ACTIVE_AREAS.filter((name) => name !== "Mirpur"),
+    expect(data).toHaveLength(EXPECTED_ACTIVE_AREA_TOTAL - 1);
+    expect(data.some((area) => area.name === "Mirpur" && area.city === "Dhaka")).toBe(
+      false,
     );
     for (const area of data) {
       expect(Object.keys(area).sort()).toEqual([
@@ -384,10 +401,19 @@ describe("GET /api/public/areas", () => {
       ]);
       expect(area.active).toBeUndefined();
       expect(area.deletedAt).toBeUndefined();
-      expect(area.city).toBe("Dhaka");
+      expect(typeof area.city).toBe("string");
     }
-    expect(data[0]).toMatchObject({
-      name: "Banani",
+    const dhakaNames = data
+      .filter((area) => area.city === "Dhaka")
+      .map((area) => area.name as string);
+    for (const name of EXPECTED_DHAKA_NEIGHBOURHOODS) {
+      if (name === "Mirpur") continue;
+      expect(dhakaNames).toContain(name);
+    }
+    expect(
+      data.find((area) => area.name === "Savar" && area.city === "Dhaka"),
+    ).toMatchObject({
+      name: "Savar",
       city: "Dhaka",
       description: expect.any(String),
     });
@@ -396,12 +422,16 @@ describe("GET /api/public/areas", () => {
   it("hides inactive areas and rejects unknown query params", async () => {
     await seedCatalog();
     const res = await request(app).get("/api/public/areas");
-    expect(res.body.data.map((area: { name: string }) => area.name)).toEqual(
-      EXPECTED_ACTIVE_AREAS,
-    );
+    expect(res.body.data).toHaveLength(EXPECTED_ACTIVE_AREA_TOTAL);
     expect(
-      res.body.data.some((area: { name: string }) => area.name === "Savar"),
+      res.body.data.some((area: { name: string }) => area.name === "Ashulia"),
     ).toBe(false);
+    expect(
+      res.body.data.some(
+        (area: { name: string; city: string }) =>
+          area.name === "Savar" && area.city === "Dhaka",
+      ),
+    ).toBe(true);
 
     const bad = await request(app).get("/api/public/areas?active=false");
     expect(bad.status).toBe(422);

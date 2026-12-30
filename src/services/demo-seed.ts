@@ -1250,7 +1250,8 @@ async function seedSingleRequest(params: {
   } = params;
   const customer = customers[spec.customer];
   const operator = operators[spec.operator];
-  const area = areas.get(spec.area);
+  const area =
+    areas.get(`${spec.area}::Dhaka`) ?? areas.get(spec.area);
   if (!area) throw new Error(`Seed area "${spec.area}" is not available.`);
 
   const preparedItems = spec.items.map((item) => {
@@ -1564,7 +1565,7 @@ export async function seedDemoData(params: {
   );
   const areas = new Map(
     activeAreas.map((area) => [
-      area.name,
+      `${area.name}::${area.city}`,
       { _id: area._id, name: area.name, city: area.city },
     ]),
   );

@@ -4,6 +4,7 @@ import {
 } from "../models/waste-category.js";
 import { ServiceAreaModel } from "../models/service-area.js";
 import { RecyclingCenterModel } from "../models/recycling-center.js";
+import { BANGLADESH_DIVISIONS } from "../data/bangladesh-locations.js";
 
 export interface SeedCategory {
   name: string;
@@ -50,9 +51,41 @@ function categoryImage(slug: string): CategoryImage {
 }
 
 /**
+ * Every upazila from the bundled Bangladesh reference dataset becomes an
+ * active, bookable service area. Existing Dhaka neighbourhood seeds keep their
+ * richer descriptions, while the generated rows make every district and
+ * upazila searchable in the public finder and valid in pickup requests.
+ */
+function buildNationalAreaSeeds(): SeedArea[] {
+  const seen = new Set<string>();
+  const rows: SeedArea[] = [];
+  for (const division of BANGLADESH_DIVISIONS) {
+    for (const district of division.districts) {
+      for (const rawName of district.upazilas) {
+        const name = rawName.trim();
+        if (!name) continue;
+        const key = `${name.toLowerCase()}::${district.name.toLowerCase()}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        rows.push({
+          name,
+          city: district.name,
+          description: `Doorstep pickup for homes and offices across ${name}, ${district.name} district.`,
+          active: true,
+        });
+      }
+    }
+  }
+  return rows;
+}
+
+const NATIONAL_AREA_SEEDS = buildNationalAreaSeeds();
+
+/**
  * Deterministic demo catalog. Six active collection categories plus one
- * inactive example; seven active service areas plus one inactive; four active
- * recycling centers plus one inactive. Local illustrations live in the client
+ * inactive example; active Dhaka neighbourhoods, every upazila in Bangladesh
+ * and one inactive example area; four active recycling centers plus one
+ * inactive. Local illustrations live in the client
  * `public/images/catalog/categories/` folder.
  */
 export const CATALOG_SEED: {
@@ -211,11 +244,12 @@ export const CATALOG_SEED: {
       active: true,
     },
     {
-      name: "Savar",
+      name: "Ashulia",
       city: "Dhaka District",
       description: "Outer residential and industrial areas awaiting collection route availability.",
       active: false,
     },
+    ...NATIONAL_AREA_SEEDS,
   ],
   centers: [
     {
@@ -256,31 +290,37 @@ function sameValue(left: unknown, right: unknown): boolean {
 }
 
 interface SeedModel {
-  findOne(query: Record<string, unknown>): {
-    lean(): Promise<Record<string, unknown> | null>;
+  find(query: Record<string, unknown>): {
+    lean(): Promise<Record<string, unknown>[]>;
   };
-  create(doc: Record<string, unknown>): Promise<unknown>;
-  updateOne(
-    query: Record<string, unknown>,
-    update: Record<string, unknown>,
-  ): Promise<unknown>;
+  insertMany(docs: Record<string, unknown>[]): Promise<unknown>;
+  bulkWrite(operations: Record<string, unknown>[]): Promise<unknown>;
+}
+
+function seedKey(record: Record<string, unknown>, fields: readonly string[]): string {
+  return JSON.stringify(fields.map((field) => record[field]));
 }
 
 async function upsertSeedRows<T extends object>(
   rows: T[],
-  findFilter: (row: T) => Record<string, unknown>,
+  keyFields: readonly string[],
   model: SeedModel,
 ): Promise<SeedCollectionResult> {
-  let created = 0;
-  let updated = 0;
   let unchanged = 0;
+  const existingRows = await model.find({ deletedAt: null }).lean();
+  const existingByKey = new Map<string, Record<string, unknown>>();
+  for (const existing of existingRows) {
+    existingByKey.set(seedKey(existing, keyFields), existing);
+  }
+
+  const toInsert: Record<string, unknown>[] = [];
+  const updateOperations: Record<string, unknown>[] = [];
 
   for (const row of rows) {
-    const existing = await model.findOne(findFilter(row)).lean();
     const record = row as Record<string, unknown>;
+    const existing = existingByKey.get(seedKey(record, keyFields));
     if (!existing) {
-      await model.create(record);
-      created += 1;
+      toInsert.push(record);
       continue;
     }
     const changes: Record<string, unknown> = {};
@@ -290,12 +330,24 @@ async function upsertSeedRows<T extends object>(
     if (Object.keys(changes).length === 0) {
       unchanged += 1;
     } else {
-      await model.updateOne({ _id: existing._id }, { $set: changes });
-      updated += 1;
+      updateOperations.push({
+        updateOne: {
+          filter: { _id: existing._id },
+          update: { $set: changes },
+        },
+      });
     }
   }
 
-  return { created, updated, unchanged, total: rows.length };
+  if (toInsert.length > 0) await model.insertMany(toInsert);
+  if (updateOperations.length > 0) await model.bulkWrite(updateOperations);
+
+  return {
+    created: toInsert.length,
+    updated: updateOperations.length,
+    unchanged,
+    total: rows.length,
+  };
 }
 
 const categoryModel = WasteCategoryModel as unknown as SeedModel;
@@ -308,20 +360,10 @@ const centerModel = RecyclingCenterModel as unknown as SeedModel;
  * restored to the seed values. Soft-deleted rows are ignored (live uniqueness).
  */
 export async function seedCatalog(): Promise<SeedCatalogResult> {
-  const categories = await upsertSeedRows(
-    CATALOG_SEED.categories,
-    (row) => ({ slug: row.slug, deletedAt: null }),
-    categoryModel,
-  );
-  const areas = await upsertSeedRows(
-    CATALOG_SEED.areas,
-    (row) => ({ name: row.name, city: row.city, deletedAt: null }),
-    areaModel,
-  );
-  const centers = await upsertSeedRows(
-    CATALOG_SEED.centers,
-    (row) => ({ name: row.name, deletedAt: null }),
-    centerModel,
-  );
+  const [categories, areas, centers] = await Promise.all([
+    upsertSeedRows(CATALOG_SEED.categories, ["slug"], categoryModel),
+    upsertSeedRows(CATALOG_SEED.areas, ["name", "city"], areaModel),
+    upsertSeedRows(CATALOG_SEED.centers, ["name"], centerModel),
+  ]);
   return { categories, areas, centers };
 }

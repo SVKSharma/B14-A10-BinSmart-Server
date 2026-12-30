@@ -107,12 +107,18 @@ async function loadFixtures() {
     ]),
   );
   const areaRows = await db.collection("serviceareas").find({}).toArray();
-  areas = Object.fromEntries(
-    areaRows.map((row) => [
-      String(row.name),
-      { id: row._id.toString(), name: String(row.name), city: String(row.city) },
-    ]),
-  );
+  // Keep Dhaka neighbourhood fixtures when an upazila shares a name.
+  areas = {};
+  for (const row of areaRows) {
+    const key = String(row.name);
+    const isDhaka = String(row.city) === "Dhaka";
+    if (key in areas && (areas[key]!.city === "Dhaka" || !isDhaka)) continue;
+    areas[key] = {
+      id: row._id.toString(),
+      name: key,
+      city: String(row.city),
+    };
+  }
   const centerRows = await db.collection("recyclingcenters").find({}).toArray();
   centers = Object.fromEntries(
     centerRows.map((row) => [

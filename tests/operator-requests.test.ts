@@ -190,17 +190,20 @@ async function loadFixtures() {
     ]),
   );
   const areaRows = await db.collection("serviceareas").find({}).toArray();
-  areas = Object.fromEntries(
-    areaRows.map((row) => [
-      String(row.name),
-      {
-        id: row._id.toString(),
-        name: String(row.name),
-        city: String(row.city),
-        active: Boolean(row.active),
-      },
-    ]),
-  );
+  // Some upazila names repeat across districts (for example Mirpur in Dhaka
+  // and Kushtia). Keep the Dhaka neighbourhood fixture for name lookups.
+  areas = {};
+  for (const row of areaRows) {
+    const key = String(row.name);
+    const isDhaka = String(row.city) === "Dhaka";
+    if (key in areas && (areas[key]!.city === "Dhaka" || !isDhaka)) continue;
+    areas[key] = {
+      id: row._id.toString(),
+      name: key,
+      city: String(row.city),
+      active: Boolean(row.active),
+    };
+  }
 }
 
 async function cleanAll() {
