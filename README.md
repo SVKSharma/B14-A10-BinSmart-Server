@@ -10,9 +10,9 @@
 
 Authentication, pricing, scheduling, collections, sandbox payments, recycling, notifications and analytics — all enforced on the server and built for the Bin Smart platform.
 
-**Live API:** <a href="https://binsmart-server.vercel.app/api/health" target="_blank" rel="noopener noreferrer">Open Bin Smart API</a>
+**Live API:** <a href="https://binsmart-server.vercel.app/" target="_blank" rel="noopener noreferrer">Open Bin Smart API</a>
 
-[![Live API](https://img.shields.io/badge/Live%20API-Bin%20Smart%20Server-155E43?style=for-the-badge)](https://binsmart-server.vercel.app/api/health)
+[![Live API](https://img.shields.io/badge/Live%20API-Bin%20Smart%20Server-155E43?style=for-the-badge)](https://binsmart-server.vercel.app/)
 [![Client App](https://img.shields.io/badge/Client%20App-Open%20Bin%20Smart-E56B4A?style=for-the-badge)](https://binsmart-svk.vercel.app/)
 
 </div>
@@ -23,7 +23,7 @@ Authentication, pricing, scheduling, collections, sandbox payments, recycling, n
 
 | Resource | Link |
 | --- | --- |
-| ⚙️ **Live API** | [binsmart-server.vercel.app/api/health](https://binsmart-server.vercel.app/api/health) |
+| ⚙️ **Live API** | [binsmart-server.vercel.app](https://binsmart-server.vercel.app/) · [Health check](https://binsmart-server.vercel.app/api/health) |
 | 🌐 **Live website** | [binsmart-svk.vercel.app](https://binsmart-svk.vercel.app/) |
 | 🗄️ **Server repository** | [SVKSharma/B14-A10-BinSmart-Server](https://github.com/SVKSharma/B14-A10-BinSmart-Server) |
 | 💻 **Client repository** | [SVKSharma/B14-A10-BinSmart-Client](https://github.com/SVKSharma/B14-A10-BinSmart-Client) |
@@ -106,10 +106,11 @@ Better Auth's origin and CSRF checks stay enabled, disabled accounts cannot mint
 
 <h2 style="font-size: 1.5rem; font-weight: 800;"><font color="#155E43">🧭 API Overview</font></h2>
 
-All application routes live under `/api`. Protected routes return `Cache-Control: no-store` and require a Bearer access token.
+`GET /` is a public status endpoint that confirms the server is running. All application API routes live under `/api`; protected routes return `Cache-Control: no-store` and require a Bearer access token.
 
 | Area | Base endpoint | Access | Highlights |
 | --- | --- | --- | --- |
+| Root status | `GET /` | Public | Returns `{ success: true, message: "Bin Smart Server is running" }` |
 | Health | `GET /api/health` | Public | Service and database status |
 | Authentication | `ALL /api/auth/*` | Cookie or public | Better Auth signup, login, Google OAuth, sign-out, session, token, JWKS |
 | Public catalog | `/api/public/categories`, `/api/public/areas` | Public | Active categories, category by slug, active areas |
@@ -313,9 +314,10 @@ npm run seed:demo
 npm run dev
 ```
 
-The API starts at [http://localhost:4000](http://localhost:4000). Check its health:
+The API starts at [http://localhost:4000](http://localhost:4000). Check its running status and database health:
 
 ```text
+GET http://localhost:4000/
 GET http://localhost:4000/api/health
 ```
 
@@ -349,7 +351,7 @@ The tests use injected fakes for ImgBB, SSLCommerz, and Gemini, so they do not c
 <h2 style="font-size: 1.5rem; font-weight: 800;"><font color="#155E43">🩺 Troubleshooting</font></h2>
 
 - **The server exits with `Invalid environment configuration`:** a required environment value is missing or invalid. The error names the fields without printing secret values. Check `.env` against the table above.
-- **`GET /` returns `404`:** this is expected. All application routes live under `/api`; use `GET /api/health` for a quick health check.
+- **Protected routes return `401 UNAUTHENTICATED`:** business routes require a current `Authorization: Bearer <token>` access JWT from `/api/auth/token`; session cookies alone are not accepted there.
 - **Google sign-in fails or cookies are not retained:** `BETTER_AUTH_URL` must use the same origin as `CLIENT_URL`, and the Google OAuth client must include `${BETTER_AUTH_URL}/api/auth/callback/google`.
 - **Pay Now returns `503 PAYMENT_NOT_CONFIGURED`:** set `SSLCOMMERZ_STORE_ID` and `SSLCOMMERZ_STORE_PASSWORD` to valid sandbox credentials and keep `PAYMENT_SANDBOX=true`.
 - **`/api/ai/chat` returns `503 AI_UNAVAILABLE`:** set a valid `GEMINI_API_KEY`; the assistant is optional and returns this error when unconfigured or unavailable.
@@ -359,7 +361,7 @@ The tests use injected fakes for ImgBB, SSLCommerz, and Gemini, so they do not c
 
 - Public registration creates **Customer** accounts only. There is no public admin or operator signup, no role field accepted from clients, and no implicit Google account linking. Admins are promoted manually in Atlas; operators are created by Admin with a temporary password.
 - Business routes authenticate only with Bearer access JWTs. Session cookies are used for `/api/auth/*` and as part of the password-change confirmation, and disabled accounts cannot mint tokens.
-- The server root `/` returns `404` by design; health checks belong at `/api/health`.
+- `GET /` is a public status endpoint returning `{ "success": true, "message": "Bin Smart Server is running" }`; `GET /api/health` verifies database connectivity. Public routes are limited to root status, health, authentication, public catalog, and verified payment callbacks; every customer, operator, admin, profile, upload, notification, and AI route requires a Bearer JWT.
 - Prices, line fees, final fees, request numbers, statuses, payment states, and recycling totals are server-authored. Money is stored in integer poisha and weights in integer grams.
 - Every request saves immutable snapshots of the customer, service area, categories, prices, and images. Later catalog edits never rewrite historical requests.
 - SSLCommerz runs in sandbox mode only while `PAYMENT_SANDBOX=true`. Callback request parameters are never trusted; outcomes come from server-to-server verification. A confirmed mismatch or late success moves to `NEEDS_REVIEW` instead of marking the request paid.

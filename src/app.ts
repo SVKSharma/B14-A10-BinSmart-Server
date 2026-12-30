@@ -27,7 +27,7 @@ import {
   customerDashboardRouter,
   operatorDashboardRouter,
 } from "./routes/dashboards.js";
-import { healthHandler } from "./routes/health.js";
+import { healthHandler, rootStatusHandler } from "./routes/health.js";
 import { meRouter } from "./routes/me.js";
 import { notificationsRouter } from "./routes/notifications.js";
 import { operatorRecyclingRouter } from "./routes/operator-recycling.js";
@@ -134,7 +134,8 @@ export function createApp(options: CreateAppOptions = {}): Express {
     });
   }
 
-  // Health checks stay outside the API limiter so uptime monitors are not throttled.
+  // Public status endpoints stay outside the API limiter so uptime monitors are not throttled.
+  app.get("/", rootStatusHandler);
   app.get("/api/health", healthHandler);
 
   app.use("/api", createApiRateLimiter(options.rateLimit));

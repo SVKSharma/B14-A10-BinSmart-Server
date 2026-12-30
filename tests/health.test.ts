@@ -15,6 +15,20 @@ afterAll(async () => {
   await disconnectDatabase();
 });
 
+describe("GET /", () => {
+  it("returns a public running status without authentication", async () => {
+    const response = await request(createApp()).get("/");
+
+    expect(response.status).toBe(200);
+    expect(response.body).toEqual({
+      success: true,
+      message: "Bin Smart Server is running",
+      service: "bin-smart-server",
+      health: "/api/health",
+    });
+  });
+});
+
 describe("GET /api/health", () => {
   it("returns service and database status when connected", async () => {
     const response = await request(createApp()).get("/api/health");
